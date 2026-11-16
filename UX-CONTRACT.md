@@ -78,6 +78,7 @@
 - Route error / 403 page behavior: API failure is shown inline or by toast; do not convert failure into empty or offline status.
 - Breadcrumb/tab/route-state policy: Four workspace destinations with a single active destination and a matching page title.
 - Sidebar/drawer/bottom-sheet transformation: Desktop near-black sidebar; horizontal destination strip on narrow screens.
+- Motion policy: Short transitions and one-shot entrance cues; no ambient decoration; honor `prefers-reduced-motion`.
 - Responsive table strategy: Horizontal scrolling below the table's natural width; do not hide required columns.
 - Truncation/full-value access: Product titles use a title attribute; identifiers remain monospaced and readable.
 - Focus restoration and sticky-obstruction policy: Return focus to the triggering control when closing overlays where practical.

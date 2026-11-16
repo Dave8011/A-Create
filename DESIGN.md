@@ -33,6 +33,10 @@ spacing:
   sidebar-width: "232px"
   page-inset: "34px"
   section-gap: "18px"
+motion:
+  fast: "120ms"
+  normal: "180ms"
+  easing: "cubic-bezier(.2, .7, .2, 1)"
 components:
   button:
     primary: "Restrained navy gradient with a white label"
@@ -81,6 +85,10 @@ At desktop widths, the 232px left rail spans the workspace, while page heading, 
 At narrower widths, navigation becomes a horizontal strip, metrics reflow to two or three columns, and the listing table scrolls within its own container. Forms and actions stack before they become cramped. Never introduce page-wide horizontal overflow.
 
 Controls need visible keyboard focus, readable disabled states, and a clear pending state. Respect reduced-motion preferences. Confirm destructive catalog operations and publication work. Display values from the API; unknown or not-yet-loaded values remain unknown rather than becoming sample metrics.
+
+## Motion
+
+Use short, eased feedback for tab changes, button presses, slide previews, and validation results. Stagger small groups only by a few milliseconds so the interface feels responsive without delaying work. Avoid ambient or looping decoration; honor `prefers-reduced-motion` by removing movement and shortening transitions.
 
 ## Surfaces and status
 
