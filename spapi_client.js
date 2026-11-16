@@ -82,26 +82,6 @@ function cleanValue(val) {
   return str;
 }
 
-function createMinimalJpeg(width = 970, height = 600) {
-  const wHigh = (width >> 8) & 0xff;
-  const wLow = width & 0xff;
-  const hHigh = (height >> 8) & 0xff;
-  const hLow = height & 0xff;
-
-  return Buffer.from([
-    0xff, 0xd8,
-    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
-    0xff, 0xdb, 0x00, 0x43, 0x00,
-    ...new Array(64).fill(1),
-    0xff, 0xc0, 0x00, 0x11, 0x08, hHigh, hLow, wHigh, wLow, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
-    0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
-    0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
-    0x00,
-    0xff, 0xd9
-  ]);
-}
-
 /**
  * Construct RFC 7578 multipart/form-data Buffer without external dependencies
  */
@@ -152,7 +132,6 @@ class SpApiClient {
 
     this.cachedToken = null;
     this.tokenExpiresAt = 0;
-    this.sandboxPublishedAsins = new Set(['B09LYW9P2F', 'B09LYWW7S2']);
   }
 
   updateConfig(config = {}) {
@@ -196,7 +175,7 @@ class SpApiClient {
    */
   async getAccessToken() {
     if (this.isSandbox && !this.clientId) {
-      return 'mock-sandbox-access-token-' + Date.now();
+      return 'sandbox-simulation-token';
     }
 
     if (this.cachedToken && Date.now() < this.tokenExpiresAt - 60000) {
@@ -277,7 +256,7 @@ class SpApiClient {
       return {
         success: true,
         mode: 'sandbox',
-        message: 'Sandbox / Simulation mode is active. Ready to simulate workflows without live credentials.'
+        message: 'Sandbox simulation is active. No live Amazon connection was attempted.'
       };
     }
 
@@ -320,12 +299,13 @@ class SpApiClient {
     if (clientToTest.isSandbox && !clientToTest.clientId) {
       return {
         mode: 'sandbox',
-        summary: 'Sandbox Simulation mode is active. Live SP-API permission checks are simulated.',
+        allPassed: false,
+        summary: 'No live permission checks were performed in Sandbox mode.',
         steps: [
-          { name: '1. LWA OAuth Authentication', status: 'PASS', message: 'Simulated LWA Token' },
-          { name: '2. Seller Marketplace Participations', status: 'PASS', message: 'Simulated participation in amazon.in' },
-          { name: '3. Upload Destinations API', status: 'PASS', message: 'Simulated image upload destination' },
-          { name: '4. A+ Content Management API', status: 'PASS', message: 'Simulated A+ Content document access' }
+          { name: '1. LWA OAuth Authentication', status: 'SKIP', message: 'Not checked in Sandbox mode.' },
+          { name: '2. Seller Marketplace Participations', status: 'SKIP', message: 'Not checked in Sandbox mode.' },
+          { name: '3. Upload Destinations API', status: 'SKIP', message: 'Not checked in Sandbox mode.' },
+          { name: '4. A+ Content Management API', status: 'SKIP', message: 'Not checked in Sandbox mode.' }
         ],
         recommendations: []
       };
@@ -374,7 +354,7 @@ class SpApiClient {
       steps.push({
         name: '2. Seller Marketplace Participations',
         status: 'PASS',
-        message: `Connected! Seller participates in ${parts.length} marketplace(s). Target '${clientToTest.marketplaceId}' active: ${hasTarget ? 'YES ✅' : 'NOT FOUND ⚠️'}`
+        message: `Connected. Seller participates in ${parts.length} marketplace(s). Target '${clientToTest.marketplaceId}' active: ${hasTarget ? 'yes' : 'not found'}.`
       });
     } catch (err) {
       const code = err.response?.status;
@@ -389,24 +369,11 @@ class SpApiClient {
       }
     }
 
-    // Step 3: Upload Destinations API (aplus resource)
-    try {
-      const dest = await clientToTest.createUploadDestination(null, 'image/jpeg');
-      steps.push({
-        name: '3. Upload Destinations API',
-        status: 'PASS',
-        message: `S3 Upload Destination successfully created! (Destination ID: ${dest.uploadDestinationId})`
-      });
-    } catch (err) {
-      steps.push({
-        name: '3. Upload Destinations API',
-        status: 'FAIL',
-        message: err.message
-      });
-      if (err.message.includes('Unauthorized') || err.message.includes('403') || err.message.includes('denied')) {
-        recommendations.push("Missing 'Product Listing' role: In Amazon Seller Central, go to 'Partner Network' > 'Develop Apps'. Click 'Edit App' on your SP-API app and ensure 'Product Listing' is checked. Then click 'Authorize' next to your app to generate a fresh Refresh Token with this role.");
-      }
-    }
+    steps.push({
+      name: '3. Upload Destinations API',
+      status: 'SKIP',
+      message: 'Not checked. Upload destination validation requires a real slide asset.'
+    });
 
     // Step 4: A+ Content Management API
     try {
@@ -446,20 +413,20 @@ class SpApiClient {
    * Calculates contentMD5, calls uploadDestinations, and uploads binary to pre-signed S3 URL
    */
   async createUploadDestination(imageBuffer = null, imageContentType = 'image/jpeg') {
+    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+      throw new Error('A real JPEG or PNG slide image is required for upload.');
+    }
+
     if (this.isSandbox) {
-      const mockId = 'dest_' + Math.random().toString(36).substring(2, 12);
       return {
-        uploadDestinationId: mockId,
-        url: `https://amazon-spapi-mock-upload.s3.amazonaws.com/aplus/${mockId}`,
+        uploadDestinationId: 'sandbox-simulation',
         headers: { 'Content-Type': imageContentType }
       };
     }
 
     const token = await this.getAccessToken();
     const crypto = require('crypto');
-    const buf = (imageBuffer && Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0)
-      ? imageBuffer
-      : createMinimalJpeg(970, 600);
+    const buf = imageBuffer;
     const md5 = crypto.createHash('md5').update(buf).digest('base64');
 
     const params = new URLSearchParams();
@@ -686,9 +653,6 @@ class SpApiClient {
   async postContentDocumentAsinRelations(contentReferenceKey, asinSet = []) {
     if (this.isSandbox) {
       await new Promise(r => setTimeout(r, 150));
-      (asinSet || []).forEach(a => {
-        if (a) this.sandboxPublishedAsins.add(String(a).toUpperCase());
-      });
       return {
         contentReferenceKey,
         asinSet,
@@ -722,12 +686,7 @@ class SpApiClient {
    */
   async getContentDocument(contentReferenceKey) {
     if (this.isSandbox) {
-      return {
-        contentReferenceKey,
-        contentStatus: 'APPROVED',
-        contentBadgeSet: ['STANDARD'],
-        asinRelations: ['B08N5WRWNW']
-      };
+      throw new Error('Content document lookup is unavailable in Sandbox mode.');
     }
 
     const token = await this.getAccessToken();
@@ -747,19 +706,7 @@ class SpApiClient {
    */
   async searchContentDocuments(pageToken = null) {
     if (this.isSandbox) {
-      return {
-        contentDocumentMetadataRecordList: [
-          {
-            contentReferenceKey: 'ref_doc_sample1',
-            name: 'Certified Organic Fennel Seed (Saunf)',
-            contentType: 'EBC',
-            contentSubType: 'STANDARD',
-            status: 'APPROVED',
-            locale: 'en_IN',
-            updateTime: new Date().toISOString()
-          }
-        ]
-      };
+      return { contentDocumentMetadataRecordList: [] };
     }
 
     const token = await this.getAccessToken();
@@ -794,11 +741,7 @@ class SpApiClient {
    */
   async listContentDocumentAsinRelations(contentReferenceKey) {
     if (this.isSandbox) {
-      return {
-        asinMetadataSet: [
-          { asin: 'B08N5WRWNW', title: 'Certified Organic Fennel Seed', badgeSet: ['STANDARD'] }
-        ]
-      };
+      return { asinMetadataSet: [] };
     }
 
     const token = await this.getAccessToken();
@@ -819,24 +762,11 @@ class SpApiClient {
   async searchContentPublishRecords(asin) {
     const clean = String(asin || '').trim().toUpperCase();
 
-    // If sandbox mode OR live credentials are not yet configured, check known live ASINs
-    if (this.isSandbox || !this.clientId || !this.clientSecret || !this.refreshToken) {
-      const isKnownLive = Boolean(this.sandboxPublishedAsins && this.sandboxPublishedAsins.has(clean));
-      if (isKnownLive) {
-        return {
-          publishRecordList: [
-            {
-              contentReferenceKey: `aplus_ref_${clean}`,
-              asin: clean,
-              marketplaceId: this.marketplaceId,
-              contentSubType: 'PREMIUM',
-              contentType: 'EBC',
-              publishedAt: new Date().toISOString()
-            }
-          ]
-        };
-      }
+    if (this.isSandbox) {
       return { publishRecordList: [] };
+    }
+    if (!this.clientId || !this.clientSecret || !this.refreshToken) {
+      throw new Error('Live SP-API credentials are not configured.');
     }
 
     try {
@@ -1004,7 +934,7 @@ class SpApiClient {
 
     const targetLocale = MARKETPLACE_LOCALES[this.marketplaceId] || 'en-IN';
     const tier = (options.tier || 'PREMIUM').toUpperCase();
-    const premiumType = options.premiumType || 'PREMIUM_IMAGE_TEXT';
+    const premiumType = options.premiumType || 'PREMIUM_FULL_BACKGROUND_IMAGE';
 
     // Maximum 7 modules allowed per Amazon SP-API rules
     const cappedSlides = slides.slice(0, 7);
@@ -1012,12 +942,12 @@ class SpApiClient {
     let contentModuleList = [];
 
     if (tier === 'PREMIUM') {
-      contentModuleList = cappedSlides.map((slide, index) => {
-        const slideNum = index + 1;
+      contentModuleList = cappedSlides.map(slide => {
         const shouldIncludeHeadline = Boolean(options.includeHeadline);
-        const headlineText = (slide.title || `Slide ${slideNum} - ${name || asin}`).trim().slice(0, 80);
-        const subheadlineText = (slide.subheadline || `Feature ${slideNum}`).trim().slice(0, 40);
-        const altText = (slide.altText || `${name || asin} slide ${slideNum}`).trim();
+        const productLabel = String(name || asin || '').trim();
+        const headlineText = String(slide.title || productLabel).trim().slice(0, 80);
+        const subheadlineText = String(slide.subheadline || '').trim().slice(0, 40);
+        const altText = String(slide.altText || productLabel).trim();
 
         if (premiumType === 'PREMIUM_FULL_BACKGROUND_IMAGE') {
           const modPayload = {
@@ -1083,14 +1013,13 @@ class SpApiClient {
               description: {
                 textList: [{
                   decoratorSet: [],
-                  value: (slide.bodyText || `${name || asin} premium quality guarantee`).trim().slice(0, 300)
+                  value: String(slide.bodyText || '').trim().slice(0, 300)
                 }]
               }
             }
           };
         } else {
-          // Default: PREMIUM_IMAGE_TEXT (matches user requested module format)
-          const bodyVal = (slide.bodyText || `${name || asin} premium product features and quality craftsmanship.`).trim().slice(0, 500);
+          const bodyVal = String(slide.bodyText || '').trim().slice(0, 500);
           return {
             contentModuleType: 'PREMIUM_IMAGE_TEXT',
             premiumImageText: {
@@ -1123,13 +1052,12 @@ class SpApiClient {
       });
     } else {
       // Standard A+ Content (EBC Standard 970x600 px banner stack)
-      contentModuleList = cappedSlides.map((slide, index) => {
-        const slideNum = index + 1;
+      contentModuleList = cappedSlides.map(slide => {
         return {
           contentModuleType: 'STANDARD_HEADER_IMAGE_TEXT',
           standardHeaderImageText: {
             headline: {
-              value: (slide.title || `Slide ${slideNum}`).trim().slice(0, 80),
+              value: String(slide.title || name || asin || '').trim().slice(0, 80),
               decoratorSet: []
             },
             block: {
@@ -1139,7 +1067,7 @@ class SpApiClient {
                   size: { width: { value: 970, units: 'pixels' }, height: { value: 600, units: 'pixels' } },
                   offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
                 },
-                altText: (slide.altText || `${name || 'Product'} feature ${slideNum}`).trim()
+                altText: String(slide.altText || name || asin || '').trim()
               }
             }
           }

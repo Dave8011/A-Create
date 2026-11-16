@@ -1,28 +1,28 @@
-# Amazon A+ Content Bulk Manager & Studio
+# A+ Content Operations
 
-A high-performance, white-labeled web application for bulk managing, auditing, and publishing Amazon A+ Content via the Selling Partner API (SP-API) and MySQL OMS databases.
+A local operations app for reviewing a catalog, validating supplied slide assets, and submitting Amazon A+ content through the Selling Partner API (SP-API).
 
 ---
 
-## 🚀 Key Features
+## Key Features
 
 - **Direct Database Integration (MySQL / OMS)**:
   - Test database connectivity on-the-fly without saving credentials first.
   - Automatic table introspection (`SHOW TABLES`) with clean dropdown selection.
   - Intelligent schema matching (auto-detects SKU, ASIN, Title, and image columns).
-  - High-speed query execution (~1.5s) with live progress feedback.
+  - Query results are loaded into the catalog.
 - **2-Column SKU & ASIN File Import**:
   - Drag-and-drop CSV, TSV, or TXT file with only `sku` and `asin`.
   - Built-in text paste area for rapid testing.
-  - Sample 2-column CSV template download.
+  - Empty 2-column CSV template download.
 - **Visual 7-Slide A+ Stack Studio**:
-  - Live interactive A+ module manager.
-  - Responsive desktop and mobile previewer.
+  - Per-ASIN image selection and file preflight.
+  - Publication requires seven readable, supplied JPEG or PNG assets.
 - **Amazon SP-API Integration**:
   - Supports any target marketplace ID (India, US, UK, EU, Japan, etc.).
-  - Sandbox simulation mode for risk-free testing.
-  - Real-time rate limiter (8 req/s) to prevent Amazon 429 throttling.
-  - Live execution log terminal.
+  - Sandbox submissions are labeled as simulations and do not count as live.
+  - Queue progress and failures are reported from the application server.
+  - Live status audits require Live mode and valid SP-API credentials.
 
 ---
 

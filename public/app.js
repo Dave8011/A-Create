@@ -15,7 +15,16 @@ const state = {
   activeBatchJobId: null,
   batchPollInterval: null,
   currentModalAsin: null,
-  uploadedSlides: {}
+  modalTrigger: null,
+  isSandbox: null,
+  spApiConfigured: false,
+  amazonHost: null,
+  uploadedSlides: {},
+  localSlides: {},
+  uploadedSlidesAsin: null,
+  localSlidesAsin: null,
+  assetTargetAsin: null,
+  catalogStatus: 'loading'
 };
 
 // LocalStorage Persistence Keys
@@ -31,19 +40,21 @@ function showToast(message, type = 'info', duration = 4500) {
   if (!container) {
     container = document.createElement('div');
     container.id = 'toastContainer';
-    container.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:99999;display:flex;flex-direction:column;gap:10px;pointer-events:none;';
     document.body.appendChild(container);
   }
 
   const toast = document.createElement('div');
   toast.className = `app-toast ${type}`;
-  toast.innerHTML = `
-    <div style="display:flex; align-items:center; gap:8px;">
-      <span style="font-size:16px;">${type === 'success' ? '✅' : (type === 'error' ? '❌' : 'ℹ️')}</span>
-      <div style="font-size:13px; line-height:1.4;">${message}</div>
-    </div>
-    <button style="background:none; border:none; color:inherit; font-size:18px; cursor:pointer; padding:0 4px; opacity:0.7;" onclick="this.closest('.app-toast').remove()">&times;</button>
-  `;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  const text = document.createElement('span');
+  text.textContent = message;
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'toast-dismiss';
+  dismiss.setAttribute('aria-label', 'Dismiss notification');
+  dismiss.textContent = '×';
+  dismiss.addEventListener('click', () => toast.remove());
+  toast.append(text, dismiss);
 
   container.appendChild(toast);
   requestAnimationFrame(() => {
@@ -58,32 +69,14 @@ function showToast(message, type = 'info', duration = 4500) {
 
 function saveCredentialsToStorage() {
   try {
-    const prevSpapi = JSON.parse(localStorage.getItem(STORAGE_KEYS.SPAPI) || '{}');
-    const clientId = document.getElementById('cfgClientId')?.value?.trim();
-    const clientSecret = document.getElementById('cfgClientSecret')?.value?.trim();
-    const refreshToken = document.getElementById('cfgRefreshToken')?.value?.trim();
-    const sellerId = document.getElementById('cfgSellerId')?.value?.trim();
-    const awsRegion = document.getElementById('cfgAwsRegion')?.value?.trim();
-    const marketplaceId = document.getElementById('cfgMarketplace')?.value?.trim();
-    const isSandbox = document.getElementById('cfgSandboxMode') ? document.getElementById('cfgSandboxMode').checked : false;
+    // Remove credentials saved by older versions. Secrets belong in server configuration.
+    localStorage.removeItem(STORAGE_KEYS.SPAPI);
 
-    const spapiData = {
-      clientId: (clientId !== undefined && clientId !== '') ? clientId : (prevSpapi.clientId || ''),
-      clientSecret: (clientSecret && !clientSecret.startsWith('•')) ? clientSecret : (prevSpapi.clientSecret || ''),
-      refreshToken: (refreshToken && !refreshToken.startsWith('•')) ? refreshToken : (prevSpapi.refreshToken || ''),
-      sellerId: (sellerId !== undefined && sellerId !== '') ? sellerId : (prevSpapi.sellerId || ''),
-      awsRegion: awsRegion || prevSpapi.awsRegion || 'eu-west-1',
-      marketplaceId: marketplaceId || prevSpapi.marketplaceId || 'A21TJRUUN4KGV',
-      isSandbox
-    };
-    localStorage.setItem(STORAGE_KEYS.SPAPI, JSON.stringify(spapiData));
-
-    // DB credentials
+    // Persist connection preferences only; never persist a database password.
     const prevDb = JSON.parse(localStorage.getItem(STORAGE_KEYS.DB) || '{}');
     const host = document.getElementById('cfgDbHost')?.value?.trim();
     const port = document.getElementById('cfgDbPort')?.value?.trim();
     const user = document.getElementById('cfgDbUser')?.value?.trim();
-    const password = document.getElementById('cfgDbPassword')?.value;
     const database = document.getElementById('cfgDbName')?.value?.trim();
     const amazonTable = document.getElementById('cfgDbAmazonTable')?.value?.trim();
     const productsTable = document.getElementById('cfgDbProductsTable')?.value?.trim();
@@ -98,7 +91,6 @@ function saveCredentialsToStorage() {
       host: (host !== undefined && host !== '') ? host : (prevDb.host || ''),
       port: (port !== undefined && port !== '') ? port : (prevDb.port || '3306'),
       user: (user !== undefined && user !== '') ? user : (prevDb.user || ''),
-      password: (password && !password.startsWith('•')) ? password : (prevDb.password || ''),
       database: (database !== undefined && database !== '') ? database : (prevDb.database || ''),
       amazonTable: (amazonTable !== undefined && amazonTable !== '') ? amazonTable : (prevDb.amazonTable || ''),
       productsTable: (productsTable !== undefined && productsTable !== '') ? productsTable : (prevDb.productsTable || ''),
@@ -121,32 +113,19 @@ function saveCredentialsToStorage() {
 
 function restoreCredentialsFromStorage() {
   try {
-    const spapiStr = localStorage.getItem(STORAGE_KEYS.SPAPI);
-    if (spapiStr) {
-      const sp = JSON.parse(spapiStr);
-      if (sp.clientId && document.getElementById('cfgClientId')) document.getElementById('cfgClientId').value = sp.clientId;
-      if (sp.clientSecret && document.getElementById('cfgClientSecret')) document.getElementById('cfgClientSecret').value = sp.clientSecret;
-      if (sp.refreshToken && document.getElementById('cfgRefreshToken')) document.getElementById('cfgRefreshToken').value = sp.refreshToken;
-      if (sp.sellerId && document.getElementById('cfgSellerId')) document.getElementById('cfgSellerId').value = sp.sellerId;
-      if (sp.awsRegion && document.getElementById('cfgAwsRegion')) document.getElementById('cfgAwsRegion').value = sp.awsRegion;
-      if (sp.marketplaceId && document.getElementById('cfgMarketplace')) document.getElementById('cfgMarketplace').value = sp.marketplaceId;
-      if (sp.isSandbox !== undefined && document.getElementById('cfgSandboxMode')) {
-        document.getElementById('cfgSandboxMode').checked = sp.isSandbox;
-        const badge = document.getElementById('sandboxBadge');
-        if (badge) {
-          badge.textContent = sp.isSandbox ? '🛡️ Sandbox Simulation' : '🟢 Live SP-API';
-          badge.className = sp.isSandbox ? 'pill-badge pill-sandbox' : 'pill-badge pill-approved';
-        }
-      }
-    }
+    // Clear secrets kept by prior versions of this page in browser local storage.
+    localStorage.removeItem(STORAGE_KEYS.SPAPI);
 
     const dbStr = localStorage.getItem(STORAGE_KEYS.DB);
     if (dbStr) {
       const db = JSON.parse(dbStr);
+      if (Object.hasOwn(db, 'password')) {
+        delete db.password;
+        localStorage.setItem(STORAGE_KEYS.DB, JSON.stringify(db));
+      }
       if (db.host && document.getElementById('cfgDbHost')) document.getElementById('cfgDbHost').value = db.host;
       if (db.port && document.getElementById('cfgDbPort')) document.getElementById('cfgDbPort').value = db.port;
       if (db.user && document.getElementById('cfgDbUser')) document.getElementById('cfgDbUser').value = db.user;
-      if (db.password && document.getElementById('cfgDbPassword')) document.getElementById('cfgDbPassword').value = db.password;
       if (db.database && document.getElementById('cfgDbName')) document.getElementById('cfgDbName').value = db.database;
       if (db.amazonTable && document.getElementById('cfgDbAmazonTable')) document.getElementById('cfgDbAmazonTable').value = db.amazonTable;
       if (db.productsTable && document.getElementById('cfgDbProductsTable')) document.getElementById('cfgDbProductsTable').value = db.productsTable;
@@ -158,28 +137,27 @@ function restoreCredentialsFromStorage() {
       if (db.prodJoinKey && document.getElementById('cfgDbProdJoinKey')) document.getElementById('cfgDbProdJoinKey').value = db.prodJoinKey;
     }
 
-    const savedGraphicsDir = localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR) || '/home/dave/A+ Premium';
-    if (document.getElementById('cfgGraphicsDir')) document.getElementById('cfgGraphicsDir').value = savedGraphicsDir;
-    if (document.getElementById('slideManagerBaseDirInput')) document.getElementById('slideManagerBaseDirInput').value = savedGraphicsDir;
+    const savedGraphicsDir = localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR) || '';
+    if (document.getElementById('cfgGraphicsDir') && savedGraphicsDir) document.getElementById('cfgGraphicsDir').value = savedGraphicsDir;
+    if (document.getElementById('slideManagerBaseDirInput') && savedGraphicsDir) document.getElementById('slideManagerBaseDirInput').value = savedGraphicsDir;
   } catch (err) {
     console.warn('Failed restoring credentials from storage:', err);
   }
 }
 
 function getActiveSpapiCredentials() {
-  const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.SPAPI) || '{}');
-  const clientId = document.getElementById('cfgClientId')?.value?.trim() || stored.clientId || '';
-  const clientSecret = document.getElementById('cfgClientSecret')?.value?.trim() || stored.clientSecret || '';
-  const refreshToken = document.getElementById('cfgRefreshToken')?.value?.trim() || stored.refreshToken || '';
-  const sellerId = document.getElementById('cfgSellerId')?.value?.trim() || stored.sellerId || '';
-  const awsRegion = document.getElementById('cfgAwsRegion')?.value?.trim() || stored.awsRegion || 'eu-west-1';
-  const marketplaceId = document.getElementById('cfgMarketplace')?.value?.trim() || stored.marketplaceId || 'A21TJRUUN4KGV';
-  const isSandbox = document.getElementById('cfgSandboxMode') ? document.getElementById('cfgSandboxMode').checked : (stored.isSandbox !== undefined ? stored.isSandbox : false);
+  const clientId = document.getElementById('cfgClientId')?.value?.trim() || '';
+  const clientSecret = document.getElementById('cfgClientSecret')?.value?.trim() || '';
+  const refreshToken = document.getElementById('cfgRefreshToken')?.value?.trim() || '';
+  const sellerId = document.getElementById('cfgSellerId')?.value?.trim() || '';
+  const awsRegion = document.getElementById('cfgAwsRegion')?.value?.trim() || 'eu-west-1';
+  const marketplaceId = document.getElementById('cfgMarketplace')?.value?.trim() || 'A21TJRUUN4KGV';
+  const isSandbox = document.getElementById('cfgSandboxMode')?.checked || false;
 
   return {
     clientId,
-    clientSecret: (!clientSecret.startsWith('•')) ? clientSecret : (stored.clientSecret || ''),
-    refreshToken: (!refreshToken.startsWith('•')) ? refreshToken : (stored.refreshToken || ''),
+    clientSecret,
+    refreshToken,
     sellerId,
     awsRegion,
     marketplaceId,
@@ -200,6 +178,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (Array.isArray(parsed) && parsed.length > 0) {
         state.allListings = parsed;
         state.loadedItems = parsed;
+        state.catalogStatus = 'stale';
+        setCatalogStatus('stale', 'Saved catalog · checking server');
         paginateAndRenderClientListings();
       }
     }
@@ -238,10 +218,11 @@ function initNavigation() {
       refreshBtn.disabled = true;
 
       try {
-        await fetchListings(true); // force server reload
-        showToast('✓ Listings and live audit matrix refreshed successfully!', 'success');
+        const refreshed = await fetchListings();
+        if (!refreshed) throw new Error('The server could not refresh the catalog.');
+        showToast('Catalog refreshed.', 'success');
       } catch (err) {
-        showToast('Failed to refresh listings: ' + err.message, 'error');
+        showToast('Could not refresh the catalog: ' + err.message, 'error');
       } finally {
         if (icon) icon.classList.remove('spinning');
         refreshBtn.disabled = false;
@@ -250,19 +231,29 @@ function initNavigation() {
   }
 
   document.getElementById('openBulkUploadBtn').addEventListener('click', () => {
-    openModal('bulkUploadModal');
+    switchTab('queue-tab');
   });
 
-  document.getElementById('openSettingsBtn').addEventListener('click', () => {
-    switchTab('settings-tab');
-  });
 }
 
 function switchTab(tabId) {
   state.activeTab = tabId;
+  const pageCopy = {
+    'listings-tab': ['Catalog', 'Review listing status and identify the next action.'],
+    'slides-tab': ['Slide manager', 'Prepare and verify the seven images for an ASIN.'],
+    'queue-tab': ['Publication queue', 'Monitor submissions and simulation results.'],
+    'settings-tab': ['Settings', 'Configure marketplace access, OMS data, assets, and imports.']
+  }[tabId];
+
+  if (pageCopy) {
+    document.getElementById('pageTitle').textContent = pageCopy[0];
+    document.getElementById('pageDescription').textContent = pageCopy[1];
+  }
 
   document.querySelectorAll('.nav-tab').forEach(t => {
-    t.classList.toggle('active', t.getAttribute('data-tab') === tabId);
+    const isActive = t.getAttribute('data-tab') === tabId;
+    t.classList.toggle('active', isActive);
+    t.setAttribute('aria-selected', String(isActive));
   });
 
   document.querySelectorAll('.tab-content').forEach(c => {
@@ -273,72 +264,47 @@ function switchTab(tabId) {
 // ==========================================================================
 // 2. Fetch Listings & Render Audit Grid (650+ items)
 // ==========================================================================
-async function fetchListings(forceServer = false) {
-  // If we already have listings loaded in state and not forcing reload, just re-paginate
-  if (!forceServer && state.allListings && state.allListings.length > 0) {
-    paginateAndRenderClientListings();
-    return;
-  }
+async function fetchListings() {
+  state.catalogStatus = state.allListings?.length ? 'stale' : 'loading';
+  setCatalogStatus(state.catalogStatus, state.allListings?.length ? 'Saved catalog · refreshing' : 'Loading catalog…');
 
   try {
     const res = await fetch('/api/listings?all=true');
+    if (!res.ok) throw new Error(`Catalog request failed (${res.status})`);
     const data = await res.json();
+    if (!data || !Array.isArray(data.items)) throw new Error('Catalog response was invalid');
 
-    if (data && data.items && data.items.length > 0) {
-      // Merge with any client-stored live statuses
-      let localCached = [];
-      try {
-        const stored = localStorage.getItem('aplus_cached_listings');
-        if (stored) localCached = JSON.parse(stored);
-      } catch (_) {}
-
-      const localMap = new Map();
-      localCached.forEach(c => {
-        if (c && c.asin) localMap.set(c.asin.toUpperCase(), c);
-      });
-
-      state.allListings = data.items.map(srvItem => {
-        const cleanAsin = (srvItem.asin || '').toUpperCase();
-        const loc = localMap.get(cleanAsin);
-        if (loc) {
-          return {
-            ...srvItem,
-            status: (loc.status && loc.status !== 'DRAFT') ? loc.status : (srvItem.status || 'DRAFT'),
-            liveOnAmazon: Boolean(srvItem.liveOnAmazon || loc.liveOnAmazon),
-            auditTimestamp: srvItem.auditTimestamp || loc.auditTimestamp,
-            contentReferenceKey: srvItem.contentReferenceKey || loc.contentReferenceKey
-          };
-        }
-        return srvItem;
-      });
-
-      try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (e) {}
-      paginateAndRenderClientListings();
-    } else {
-      // Fallback to client-side cached listings (vital for offline / serverless restarts)
-      let cached = state.allListings;
-      if (!cached || cached.length === 0) {
-        try {
-          const stored = localStorage.getItem('aplus_cached_listings');
-          if (stored) cached = JSON.parse(stored);
-        } catch (e) {}
-      }
-
-      if (cached && cached.length > 0) {
-        state.allListings = cached;
-        paginateAndRenderClientListings();
-      } else {
-        updateKpis(data.metrics || { total: 0, approved: 0, submitted: 0, rejected: 0, draft: 0, liveOnAmazon: 0 });
-        renderTable([]);
-        renderPagination(0, 1, 1);
-      }
-    }
+    // A successful server response is authoritative, including an empty catalog.
+    state.allListings = data.items;
+    state.catalogStatus = 'ready';
+    state.selectedAsins.clear();
+    try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (_) {}
+    setCatalogStatus('ready', data.items.length ? 'Catalog loaded' : 'Catalog is empty');
+    paginateAndRenderClientListings();
+    updateSelectedCounter();
+    return true;
   } catch (err) {
     console.error('Failed to load listings:', err);
     if (state.allListings && state.allListings.length > 0) {
+      state.catalogStatus = 'stale';
+      setCatalogStatus('stale', 'Saved catalog · server unavailable');
       paginateAndRenderClientListings();
+    } else {
+      state.catalogStatus = 'error';
+      setCatalogStatus('error', 'Catalog unavailable');
+      updateKpis(null);
+      renderTable([]);
+      renderPagination(0, 1, 0);
     }
+    return false;
   }
+}
+
+function setCatalogStatus(status, message) {
+  const badge = document.getElementById('catalogLoadStatus');
+  if (!badge) return;
+  badge.dataset.state = status;
+  badge.textContent = message;
 }
 
 function paginateAndRenderClientListings() {
@@ -368,6 +334,7 @@ function paginateAndRenderClientListings() {
   // Compute metrics across ALL items
   const all = state.allListings || [];
   const approvedCount = all.filter(l => l.status === 'APPROVED' || l.liveOnAmazon).length;
+  const liveCount = all.filter(l => l.liveOnAmazon).length;
   const submittedCount = all.filter(l => l.status === 'SUBMITTED').length;
   const rejectedCount = all.filter(l => l.status === 'REJECTED').length;
   const draftCount = all.filter(l => (l.status === 'DRAFT' || !l.status) && !l.liveOnAmazon).length;
@@ -378,12 +345,14 @@ function paginateAndRenderClientListings() {
     submitted: submittedCount,
     rejected: rejectedCount,
     draft: draftCount,
-    liveOnAmazon: approvedCount
+    liveOnAmazon: liveCount
   };
   updateKpis(metrics);
 
   const totalCount = list.length;
-  const totalPages = Math.max(1, Math.ceil(totalCount / state.limit));
+  const totalPages = Math.ceil(totalCount / state.limit);
+  if (totalPages > 0) state.currentPage = Math.min(state.currentPage, totalPages);
+  else state.currentPage = 1;
   const startIndex = (state.currentPage - 1) * state.limit;
   const pagedItems = list.slice(startIndex, startIndex + state.limit);
 
@@ -395,7 +364,7 @@ function paginateAndRenderClientListings() {
 function updateKpis(metrics) {
   if (!metrics) return;
   document.getElementById('kpiTotal').textContent = metrics.total;
-  document.getElementById('kpiLive').textContent = metrics.approved;
+  document.getElementById('kpiLive').textContent = metrics.liveOnAmazon ?? 0;
   document.getElementById('kpiSubmitted').textContent = metrics.submitted;
   document.getElementById('kpiErrors').textContent = metrics.rejected;
   document.getElementById('kpiDraft').textContent = metrics.draft;
@@ -403,217 +372,267 @@ function updateKpis(metrics) {
   const pillAll = document.getElementById('pillAllCount');
   if (pillAll) pillAll.textContent = metrics.total;
 
-  const livePct = metrics.total > 0 ? ((metrics.approved / metrics.total) * 100).toFixed(1) : 0;
-  document.getElementById('kpiLivePercent').textContent = `${livePct}% active on amazon.in`;
+  const livePct = metrics.total > 0 ? (((metrics.liveOnAmazon ?? 0) / metrics.total) * 100).toFixed(1) : 0;
+  document.getElementById('kpiLivePercent').textContent = `${livePct}% verified live`;
 }
 
 function renderTable(items) {
   const tbody = document.getElementById('listingsTableBody');
-  tbody.innerHTML = '';
+  tbody.replaceChildren();
+  const rows = Array.isArray(items) ? items : [];
+  const catalog = state.allListings || [];
 
-  if (!items || items.length === 0) {
-    const totalCatalogCount = (state.allListings ? state.allListings.length : 0);
-    if (totalCatalogCount === 0) {
-      tbody.innerHTML = `
-        <tr>
-          <td colspan="9" style="text-align:center; padding:50px 20px; color:#94a3b8;">
-            <div style="font-size:38px; margin-bottom:12px;">🗄️</div>
-            <strong style="color:#ffffff; font-size:16px; display:block; margin-bottom:6px;">No Real Listings Loaded Yet</strong>
-            <p style="font-size:13px; max-width:540px; margin:0 auto 18px; color:#94a3b8;">
-              Connect your OMS database in Settings or import a catalog file to begin managing your A+ stacks.
-            </p>
-            <div style="display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
-              <button id="emptyStateDbBtn" class="btn btn-secondary btn-sm">
-                <span class="icon">⚙️</span> Configure OMS Database in Settings
-              </button>
-            </div>
-          </td>
-        </tr>
-      `;
-      const btnDb = document.getElementById('emptyStateDbBtn');
-      if (btnDb) btnDb.addEventListener('click', () => switchTab('settings-tab'));
+  const renderEmptyState = (title, description, actionLabel, action) => {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 9;
+    cell.className = 'empty-state-cell';
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    const copy = document.createElement('p');
+    copy.textContent = description;
+    cell.append(heading, copy);
+    if (actionLabel && action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-secondary btn-sm';
+      button.textContent = actionLabel;
+      button.addEventListener('click', action);
+      cell.append(button);
+    }
+    row.append(cell);
+    tbody.append(row);
+  };
+
+  if (rows.length === 0) {
+    if (state.catalogStatus === 'loading') {
+      renderEmptyState('Loading catalog', 'Fetching the current catalog from the application server.');
+    } else if (state.catalogStatus === 'error') {
+      renderEmptyState('Catalog unavailable', 'The server could not return catalog data. Check the connection or retry.', 'Retry', () => fetchListings());
+    } else if (catalog.length === 0) {
+      renderEmptyState('No catalog listings', 'Connect the OMS database or import a SKU and ASIN file to load real listings.', 'Open settings', () => switchTab('settings-tab'));
     } else {
-      let filterName = 'matching this filter';
-      if (state.currentFilter === 'APPROVED') filterName = 'in Live / Approved';
-      else if (state.currentFilter === 'SUBMITTED') filterName = 'currently In Review (Submitted)';
-      else if (state.currentFilter === 'REJECTED') filterName = 'with Moderation Errors (Rejected)';
-      else if (state.currentFilter === 'DRAFT') filterName = 'in Draft';
-
-      tbody.innerHTML = `
-        <tr>
-          <td colspan="9" style="text-align:center; padding:45px 20px; color:#94a3b8;">
-            <div style="font-size:32px; margin-bottom:10px;">📋</div>
-            <strong style="color:#ffffff; font-size:15px; display:block; margin-bottom:6px;">No Listings ${filterName}</strong>
-            <p style="font-size:13px; max-width:480px; margin:0 auto 16px; color:#94a3b8;">
-              There are currently 0 listings ${filterName}. You can audit listings or push drafts to publish them to amazon.in.
-            </p>
-            <button class="btn btn-outline btn-sm reset-filter-btn" style="color:#38bdf8; border-color:#0284c7;">
-              Show All Listings (${totalCatalogCount})
-            </button>
-          </td>
-        </tr>
-      `;
-      tbody.querySelector('.reset-filter-btn')?.addEventListener('click', () => {
-        document.querySelectorAll('.pill-btn').forEach(b => b.classList.remove('active'));
-        document.querySelector('.pill-btn[data-filter="ALL"]')?.classList.add('active');
+      const title = state.searchQuery ? 'No matching listings' : 'No listings in this status';
+      const description = state.searchQuery
+        ? 'Try a different ASIN, SKU, or product title.'
+        : 'Change the status filter to see listings in other states.';
+      renderEmptyState(title, description, 'Show all listings', () => {
+        state.searchQuery = '';
+        document.getElementById('searchInput').value = '';
         state.currentFilter = 'ALL';
         state.currentPage = 1;
+        state.selectedAsins.clear();
+        document.querySelectorAll('.pill-btn').forEach(button => button.classList.toggle('active', button.dataset.filter === 'ALL'));
         paginateAndRenderClientListings();
+        updateSelectedCounter();
       });
     }
+    const selectAll = document.getElementById('selectAllCheckbox');
+    selectAll.checked = false;
+    selectAll.indeterminate = false;
+    updateSelectedCounter();
     return;
   }
 
-  items.forEach(item => {
-    const tr = document.createElement('tr');
+  rows.forEach(item => {
+    const asin = String(item.asin || '');
+    const sku = String(item.sku || '—');
+    const title = String(item.title || 'Untitled listing');
+    const row = document.createElement('tr');
 
-    // Status pill
-    let statusClass = 'pill-approved';
-    let statusLabel = 'APPROVED';
-    if (item.status === 'SUBMITTED') {
-      statusClass = 'pill-submitted';
-      statusLabel = 'IN REVIEW';
-    } else if (item.status === 'REJECTED') {
-      statusClass = 'pill-danger';
-      statusLabel = 'REJECTED';
-    } else if (item.status === 'DRAFT' && !item.liveOnAmazon) {
-      statusClass = 'pill-draft';
-      statusLabel = 'DRAFT';
-    }
-
-    // Live Indicator
-    const liveIndicator = item.liveOnAmazon 
-      ? `<span class="pill-badge pill-approved" title="Verified live on amazon.in">✅ Live</span>`
-      : `<span class="pill-badge pill-danger" title="Not yet live">❌ Offline</span>`;
-
-    // Moderation column
-    let modHtml = `<span style="color:#64748b;">No issues</span>`;
-    if (item.moderationErrors && item.moderationErrors.length > 0) {
-      modHtml = `<button class="btn btn-xs btn-danger view-errors-btn" data-asin="${item.asin}">⚠️ ${item.moderationErrors.length} Errors</button>`;
-    } else if (item.moderationWarnings && item.moderationWarnings.length > 0) {
-      modHtml = `<span style="color:#f59e0b; font-size:11px;">⚠️ Resolution tip</span>`;
-    }
-
-    tr.innerHTML = `
-      <td><input type="checkbox" class="row-checkbox" data-asin="${item.asin}" ${state.selectedAsins.has(item.asin) ? 'checked' : ''}></td>
-      <td>
-        <a href="https://www.amazon.in/dp/${item.asin}" target="_blank" class="asin-code" title="View product page on amazon.in">
-          ${item.asin} ↗
-        </a>
-      </td>
-      <td><span class="sku-code">${item.sku}</span></td>
-      <td><div class="product-cell" title="${item.title}">${item.title}</div></td>
-      <td><span style="font-size:11.5px; color:#94a3b8;">7 Slides</span></td>
-      <td><span class="pill-badge ${statusClass}">${statusLabel}</span></td>
-      <td>${liveIndicator}</td>
-      <td>${modHtml}</td>
-      <td>
-        <div style="display:flex; gap:6px;">
-          <button class="btn btn-xs btn-secondary audit-asin-btn" data-asin="${item.asin}" title="Check live status on amazon.in">
-            Audit
-          </button>
-          <button class="btn btn-xs btn-primary update-single-btn" data-asin="${item.asin}" title="Publish 7-Slide A+ to this ASIN">
-            Push
-          </button>
-        </div>
-      </td>
-    `;
-
-    tbody.appendChild(tr);
-  });
-
-  // Attach row event listeners
-  document.querySelectorAll('.row-checkbox').forEach(cb => {
-    cb.addEventListener('change', (e) => {
-      const asin = e.target.getAttribute('data-asin');
-      if (e.target.checked) state.selectedAsins.add(asin);
+    const selectCell = document.createElement('td');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'row-checkbox';
+    checkbox.dataset.asin = asin;
+    checkbox.checked = state.selectedAsins.has(asin);
+    checkbox.setAttribute('aria-label', `Select ${asin || 'listing'}`);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) state.selectedAsins.add(asin);
       else state.selectedAsins.delete(asin);
       updateSelectedCounter();
     });
-  });
+    selectCell.append(checkbox);
+    row.append(selectCell);
 
-  document.querySelectorAll('.view-errors-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const asin = btn.getAttribute('data-asin');
-      const item = items.find(i => i.asin === asin);
-      if (item) openErrorModal(item);
-    });
-  });
+    const asinCell = document.createElement('td');
+    if (/^B0[A-Z0-9]{8}$/i.test(asin) && state.amazonHost) {
+      const link = document.createElement('a');
+      link.className = 'asin-code';
+      link.href = `https://www.${state.amazonHost}/dp/${encodeURIComponent(asin)}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.title = 'View product page on Amazon';
+      link.textContent = `${asin} ↗`;
+      asinCell.append(link);
+    } else {
+      asinCell.textContent = asin || '—';
+    }
+    row.append(asinCell);
 
-  document.querySelectorAll('.audit-asin-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const asin = btn.getAttribute('data-asin');
-      const origHtml = btn.innerHTML;
-      btn.innerHTML = 'Auditing...';
-      btn.disabled = true;
+    const skuCell = document.createElement('td');
+    const skuLabel = document.createElement('span');
+    skuLabel.className = 'sku-code';
+    skuLabel.textContent = sku;
+    skuCell.append(skuLabel);
+    row.append(skuCell);
 
-      try {
-        const activeCreds = getActiveSpapiCredentials();
-        const res = await fetch('/api/audit-asin', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            asin,
-            credentials: (activeCreds && activeCreds.clientId) ? activeCreds : undefined
-          })
-        });
-        const result = await res.json();
+    const titleCell = document.createElement('td');
+    const titleLabel = document.createElement('div');
+    titleLabel.className = 'product-cell';
+    titleLabel.title = title;
+    titleLabel.textContent = title;
+    titleCell.append(titleLabel);
+    row.append(titleCell);
 
-        if (!res.ok || !result.success) {
-          throw new Error(result.error || result.message || 'Audit request failed');
-        }
+    const layoutCell = document.createElement('td');
+    layoutCell.textContent = Number(item.slideCount) > 0 ? `${item.slideCount} modules` : '—';
+    row.append(layoutCell);
 
-        const isLive = Boolean(result.isLive);
-        const updateListingItem = (it) => {
-          if (!it) return;
-          it.liveOnAmazon = isLive;
-          if (isLive) {
-            it.status = 'APPROVED';
-            it.moderationErrors = [];
-          } else {
-            it.status = 'DRAFT';
-          }
-          it.auditTimestamp = new Date().toISOString();
-        };
+    const normalizedStatus = String(item.status || '').toUpperCase();
+    const statusCell = document.createElement('td');
+    const statusBadge = document.createElement('span');
+    statusBadge.className = 'pill-badge';
+    if (normalizedStatus === 'SUBMITTED') {
+      statusBadge.classList.add('pill-submitted');
+      statusBadge.textContent = 'In review';
+    } else if (normalizedStatus === 'REJECTED') {
+      statusBadge.classList.add('pill-danger');
+      statusBadge.textContent = 'Rejected';
+    } else if (normalizedStatus === 'APPROVED') {
+      statusBadge.classList.add('pill-approved');
+      statusBadge.textContent = 'Approved';
+    } else if (normalizedStatus === 'SIMULATED') {
+      statusBadge.classList.add('pill-sandbox');
+      statusBadge.textContent = 'Sandbox run';
+    } else if (normalizedStatus === 'FAILED') {
+      statusBadge.classList.add('pill-danger');
+      statusBadge.textContent = 'Publish failed';
+    } else {
+      statusBadge.classList.add('pill-draft');
+      statusBadge.textContent = normalizedStatus === 'DRAFT' ? 'Draft' : 'Unknown';
+    }
+    statusCell.append(statusBadge);
+    row.append(statusCell);
 
-        if (state.allListings) {
-          updateListingItem(state.allListings.find(i => (i.asin || '').toUpperCase() === asin.toUpperCase()));
-        }
-        if (state.loadedItems) {
-          updateListingItem(state.loadedItems.find(i => (i.asin || '').toUpperCase() === asin.toUpperCase()));
-        }
+    const liveCell = document.createElement('td');
+    const liveBadge = document.createElement('span');
+    liveBadge.className = 'pill-badge';
+    if (item.liveOnAmazon) {
+      liveBadge.classList.add('pill-approved');
+      liveBadge.textContent = 'Live';
+      liveBadge.title = 'Verified live on Amazon';
+    } else if (item.auditTimestamp) {
+      liveBadge.classList.add('pill-danger');
+      liveBadge.textContent = 'Not live';
+      liveBadge.title = 'Last audit did not find a live A+ record';
+    } else if (item.publicationMode === 'SANDBOX') {
+      liveBadge.classList.add('pill-sandbox');
+      liveBadge.textContent = 'Simulated';
+      liveBadge.title = 'A sandbox submission does not indicate a live Amazon listing';
+    } else {
+      liveBadge.classList.add('pill-draft');
+      liveBadge.textContent = 'Not checked';
+      liveBadge.title = 'Run an audit to check live status';
+    }
+    liveCell.append(liveBadge);
+    row.append(liveCell);
 
-        try {
-          localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings));
-        } catch (_) {}
+    const moderationCell = document.createElement('td');
+    const errors = Array.isArray(item.moderationErrors) ? item.moderationErrors : [];
+    const warnings = Array.isArray(item.moderationWarnings) ? item.moderationWarnings : [];
+    const publishError = item.lastPublishError ? [String(item.lastPublishError)] : [];
+    const issueDetails = publishError.length ? publishError : errors;
+    if (issueDetails.length) {
+      const errorsButton = document.createElement('button');
+      errorsButton.type = 'button';
+      errorsButton.className = 'btn btn-xs btn-danger view-errors-btn';
+      errorsButton.textContent = publishError.length ? 'View publish error' : `View errors (${errors.length})`;
+      errorsButton.addEventListener('click', () => openErrorModal(item, publishError.length ? 'Publication failed' : 'Moderation feedback'));
+      moderationCell.append(errorsButton);
+    } else if (warnings.length) {
+      moderationCell.textContent = `${warnings.length} warning${warnings.length === 1 ? '' : 's'}`;
+      moderationCell.className = 'moderation-warning';
+    } else {
+      moderationCell.textContent = normalizedStatus === 'REJECTED' ? 'Details unavailable' : '—';
+    }
+    row.append(moderationCell);
 
-        paginateAndRenderClientListings();
-
-        if (isLive) {
-          showToast(`✅ <strong>${asin}</strong> is <strong>LIVE (Active)</strong> on Amazon PDP! <a href="${result.amazonUrl}" target="_blank" style="margin-left:6px;">View on Amazon ↗</a>`, 'success');
-        } else {
-          showToast(`ℹ️ <strong>${asin}</strong>: Not yet active on Amazon PDP (Status: ${result.status || 'DRAFT'}). <a href="${result.amazonUrl}" target="_blank" style="margin-left:6px;">PDP Link ↗</a>`, 'info');
-        }
-      } catch (err) {
-        showToast(`❌ Audit failed for ${asin}: ${err.message}`, 'error');
-      } finally {
-        btn.innerHTML = origHtml;
-        btn.disabled = false;
+    const actionsCell = document.createElement('td');
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    const auditButton = document.createElement('button');
+    auditButton.type = 'button';
+    auditButton.className = 'btn btn-xs btn-secondary audit-asin-btn';
+    auditButton.dataset.asin = asin;
+    auditButton.textContent = 'Audit';
+    auditButton.title = 'Check live status';
+    auditButton.disabled = state.isSandbox !== false || !state.spApiConfigured;
+    if (state.isSandbox !== false) auditButton.title = state.isSandbox ? 'Live status audits are unavailable in Sandbox mode' : 'Checking API mode';
+    else if (!state.spApiConfigured) auditButton.title = 'Configure SP-API credentials before auditing';
+    auditButton.addEventListener('click', () => auditListing(asin, auditButton));
+    const publishButton = document.createElement('button');
+    publishButton.type = 'button';
+    publishButton.className = 'btn btn-xs btn-primary update-single-btn';
+    publishButton.dataset.asin = asin;
+    publishButton.textContent = 'Publish';
+    publishButton.title = 'Publish A+ content to this listing';
+    publishButton.addEventListener('click', async () => {
+      if (confirm(`Publish A+ content to ${asin} on the selected Amazon marketplace?`)) {
+        await startBatch([asin]);
       }
     });
+    actions.append(auditButton, publishButton);
+    actionsCell.append(actions);
+    row.append(actionsCell);
+
+    tbody.append(row);
   });
 
-  document.querySelectorAll('.update-single-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const asin = btn.getAttribute('data-asin');
-      const item = (state.allListings || state.loadedItems || []).find(i => i.asin === asin);
-      if (confirm(`Push the 7-Slide A+ Content to ${asin} on amazon.in?`)) {
-        await startBatch([asin], item ? [item] : null);
-      }
-    });
-  });
+  const selectAll = document.getElementById('selectAllCheckbox');
+  const checkboxes = Array.from(tbody.querySelectorAll('.row-checkbox'));
+  const checkedCount = checkboxes.filter(checkbox => checkbox.checked).length;
+  selectAll.checked = checkedCount > 0 && checkedCount === checkboxes.length;
+  selectAll.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+  updateSelectedCounter();
 }
 
+async function auditListing(asin, button) {
+  const originalLabel = button.textContent;
+  button.textContent = 'Checking…';
+  button.disabled = true;
+  try {
+    const activeCreds = getActiveSpapiCredentials();
+    const res = await fetch('/api/audit-asin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        asin,
+        credentials: activeCreds.clientId ? activeCreds : undefined
+      })
+    });
+    const result = await res.json();
+    if (!res.ok || !result.success) throw new Error(result.error || result.message || 'Audit request failed');
+
+    const item = (state.allListings || []).find(entry => (entry.asin || '').toUpperCase() === asin.toUpperCase());
+    if (item) {
+      item.liveOnAmazon = Boolean(result.isLive);
+      if (result.isLive) {
+        item.status = 'APPROVED';
+        item.moderationErrors = [];
+      }
+      item.auditTimestamp = result.auditTimestamp || new Date().toISOString();
+      try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (_) {}
+    }
+    paginateAndRenderClientListings();
+    showToast(result.isLive ? `${asin} is verified live on Amazon.` : `No live A+ record was found for ${asin}.`, result.isLive ? 'success' : 'info');
+  } catch (err) {
+    showToast(`Could not verify ${asin}: ${err.message}`, 'error');
+  } finally {
+    button.textContent = originalLabel;
+    button.disabled = false;
+  }
+}
 function updateSelectedCounter() {
   const count = state.selectedAsins.size;
   const countEl = document.getElementById('selectedCount');
@@ -621,21 +640,28 @@ function updateSelectedCounter() {
   const batchBtn = document.getElementById('batchSelectedBtn');
   if (batchBtn) batchBtn.disabled = count === 0;
   const auditBtn = document.getElementById('auditSelectedBtn');
-  if (auditBtn) auditBtn.disabled = count === 0;
+  if (auditBtn) auditBtn.disabled = count === 0 || state.isSandbox !== false || !state.spApiConfigured;
+  const visible = Array.from(document.querySelectorAll('#listingsTableBody .row-checkbox'));
+  const selectedOnPage = visible.filter(checkbox => checkbox.checked).length;
+  const selectAll = document.getElementById('selectAllCheckbox');
+  if (selectAll) {
+    selectAll.checked = visible.length > 0 && selectedOnPage === visible.length;
+    selectAll.indeterminate = selectedOnPage > 0 && selectedOnPage < visible.length;
+  }
 }
 
 function renderPagination(total, page, totalPages) {
-  state.currentPage = page;
+  state.currentPage = totalPages === 0 ? 1 : page;
   state.totalPages = totalPages;
 
-  const start = (page - 1) * state.limit + 1;
+  const start = total ? (page - 1) * state.limit + 1 : 0;
   const end = Math.min(page * state.limit, total);
 
-  document.getElementById('paginationInfo').textContent = `Showing ${start} to ${end} of ${total} listings`;
-  document.getElementById('pageIndicator').textContent = `Page ${page} of ${totalPages}`;
+  document.getElementById('paginationInfo').textContent = total ? `Showing ${start}–${end} of ${total} listings` : '0 listings';
+  document.getElementById('pageIndicator').textContent = totalPages ? `Page ${page} of ${totalPages}` : '—';
 
   document.getElementById('prevPageBtn').disabled = page <= 1;
-  document.getElementById('nextPageBtn').disabled = page >= totalPages;
+  document.getElementById('nextPageBtn').disabled = totalPages === 0 || page >= totalPages;
 }
 
 // Table Controls & Filters
@@ -647,7 +673,9 @@ function initTableEvents() {
     searchTimeout = setTimeout(() => {
       state.searchQuery = e.target.value.trim();
       state.currentPage = 1;
+      state.selectedAsins.clear();
       paginateAndRenderClientListings();
+      updateSelectedCounter();
     }, 300);
   });
 
@@ -658,13 +686,15 @@ function initTableEvents() {
       btn.classList.add('active');
       state.currentFilter = btn.getAttribute('data-filter');
       state.currentPage = 1;
+      state.selectedAsins.clear();
       paginateAndRenderClientListings();
+      updateSelectedCounter();
     });
   });
 
   // Select all checkbox
   document.getElementById('selectAllCheckbox').addEventListener('change', (e) => {
-    const checkboxes = document.querySelectorAll('.row-checkbox');
+    const checkboxes = document.querySelectorAll('#listingsTableBody .row-checkbox');
     checkboxes.forEach(cb => {
       cb.checked = e.target.checked;
       const asin = cb.getAttribute('data-asin');
@@ -678,14 +708,18 @@ function initTableEvents() {
   document.getElementById('prevPageBtn').addEventListener('click', () => {
     if (state.currentPage > 1) {
       state.currentPage--;
+      state.selectedAsins.clear();
       paginateAndRenderClientListings();
+      updateSelectedCounter();
     }
   });
 
   document.getElementById('nextPageBtn').addEventListener('click', () => {
     if (state.currentPage < state.totalPages) {
       state.currentPage++;
+      state.selectedAsins.clear();
       paginateAndRenderClientListings();
+      updateSelectedCounter();
     }
   });
 
@@ -693,12 +727,11 @@ function initTableEvents() {
   document.getElementById('batchSelectedBtn').addEventListener('click', () => {
     const asins = Array.from(state.selectedAsins);
     if (asins.length === 0) {
-      alert('Please select at least one ASIN from the table checkboxes first.');
+      showToast('Select at least one catalog listing first.', 'error');
       return;
     }
-    const selectedItems = (state.allListings || state.loadedItems || []).filter(i => asins.includes(i.asin));
     if (confirm(`Start bulk A+ update for ${asins.length} selected listings?`)) {
-      startBatch(asins, selectedItems);
+      startBatch(asins);
     }
   });
 
@@ -709,17 +742,24 @@ function initTableEvents() {
       const asins = Array.from(state.selectedAsins);
       if (asins.length === 0) return;
 
-      const origHtml = auditSelectedBtn.innerHTML;
+      const originalLabel = auditSelectedBtn.textContent;
       auditSelectedBtn.disabled = true;
       let auditedCount = 0;
       let liveCount = 0;
+      let failedCount = 0;
 
-      showToast(`Starting live status audit for ${asins.length} selected ASINs...`, 'info', 3000);
+      auditSelectedBtn.textContent = `Checking 0/${asins.length}`;
 
+      if (state.isSandbox !== false) {
+        auditSelectedBtn.textContent = originalLabel;
+        auditSelectedBtn.disabled = state.selectedAsins.size === 0 || state.isSandbox !== false || !state.spApiConfigured;
+        showToast(state.isSandbox ? 'Live status audits are unavailable in Sandbox mode.' : 'Configure SP-API credentials before auditing.', 'error');
+        return;
+      }
       const activeCreds = getActiveSpapiCredentials();
       for (let i = 0; i < asins.length; i++) {
         const asin = asins[i];
-        auditSelectedBtn.innerHTML = `Auditing (${i + 1}/${asins.length})...`;
+        auditSelectedBtn.textContent = `Checking ${i + 1}/${asins.length}`;
 
         try {
           const res = await fetch('/api/audit-asin', {
@@ -731,7 +771,7 @@ function initTableEvents() {
             })
           });
           const result = await res.json();
-          if (result && result.success) {
+          if (res.ok && result && result.success) {
             auditedCount++;
             if (result.isLive) liveCount++;
 
@@ -741,16 +781,18 @@ function initTableEvents() {
               if (result.isLive) {
                 it.status = 'APPROVED';
                 it.moderationErrors = [];
-              } else {
-                it.status = 'DRAFT';
               }
-              it.auditTimestamp = new Date().toISOString();
+              it.auditTimestamp = result.auditTimestamp || new Date().toISOString();
             };
 
             if (state.allListings) updateListingItem(state.allListings.find(it => (it.asin || '').toUpperCase() === asin.toUpperCase()));
             if (state.loadedItems) updateListingItem(state.loadedItems.find(it => (it.asin || '').toUpperCase() === asin.toUpperCase()));
+          } else {
+            failedCount++;
           }
-        } catch (_) {}
+        } catch (_) {
+          failedCount++;
+        }
       }
 
       try {
@@ -758,9 +800,9 @@ function initTableEvents() {
       } catch (_) {}
 
       paginateAndRenderClientListings();
-      auditSelectedBtn.innerHTML = origHtml;
+      auditSelectedBtn.textContent = originalLabel;
       auditSelectedBtn.disabled = false;
-      showToast(`Audit complete: ${auditedCount} checked, ${liveCount} verified Live on Amazon PDP!`, 'success', 5000);
+      showToast(`Audit complete: ${auditedCount} checked, ${liveCount} verified live, ${failedCount} unavailable.`, failedCount ? 'error' : 'success');
     });
   }
 
@@ -772,7 +814,7 @@ function initTableEvents() {
     });
   }
 
-  // Download sample CSV (2 columns: SKU, ASIN)
+  // Download an empty CSV template.
   const downloadCsvBtn = document.getElementById('downloadCsvBtn');
   if (downloadCsvBtn) {
     downloadCsvBtn.addEventListener('click', () => {
@@ -784,16 +826,28 @@ function initTableEvents() {
   const clearBtn = document.getElementById('clearListingsBtn');
   if (clearBtn) {
     clearBtn.addEventListener('click', async () => {
-      if (confirm('Clear all loaded listings from the matrix and reset to empty?')) {
-        state.allListings = [];
-        state.loadedItems = [];
-        state.selectedAsins.clear();
-        try { localStorage.removeItem('aplus_cached_listings'); } catch(e){}
-        await fetch('/api/clear-listings', { method: 'POST' }).catch(() => {});
-        renderTable([]);
-        renderPagination(0, 1, 1);
-        updateKpis({ total: 0, approved: 0, submitted: 0, rejected: 0, draft: 0, liveOnAmazon: 0 });
-        updateSelectedCounter();
+      if (confirm('Clear every listing from this application catalog? Reload from the OMS database or import a file to restore listings.')) {
+        clearBtn.disabled = true;
+        try {
+          const res = await fetch('/api/clear-listings', { method: 'POST' });
+          const result = await res.json();
+          if (!res.ok || !result.success) throw new Error(result.message || 'The server could not clear the catalog.');
+          state.allListings = [];
+          state.loadedItems = [];
+          state.selectedAsins.clear();
+          state.catalogStatus = 'ready';
+          try { localStorage.setItem('aplus_cached_listings', '[]'); } catch (_) {}
+          setCatalogStatus('ready', 'Catalog is empty');
+          renderTable([]);
+          renderPagination(0, 1, 0);
+          updateKpis({ total: 0, approved: 0, submitted: 0, rejected: 0, draft: 0, liveOnAmazon: 0 });
+          updateSelectedCounter();
+          showToast('Catalog cleared.', 'success');
+        } catch (err) {
+          showToast(`Could not clear the catalog: ${err.message}`, 'error');
+        } finally {
+          clearBtn.disabled = false;
+        }
       }
     });
   }
@@ -803,13 +857,39 @@ function initTableEvents() {
 // 3. 7-Slide Manager & Dropzones
 // ==========================================================================
 function initSlideManager() {
+  const asinInput = document.getElementById('slideManagerAsinInput');
+  if (asinInput) {
+    state.assetTargetAsin = asinInput.value.trim().toUpperCase() || null;
+    asinInput.addEventListener('input', () => {
+      const nextAsin = asinInput.value.trim().toUpperCase() || null;
+      if (nextAsin === state.assetTargetAsin) return;
+      state.assetTargetAsin = nextAsin;
+      state.uploadedSlides = {};
+      state.localSlides = {};
+      state.uploadedSlidesAsin = null;
+      state.localSlidesAsin = null;
+      for (let index = 1; index <= 7; index++) {
+        const preview = document.getElementById(`preview${index}`);
+        if (preview) renderSlidePreview(preview, '', '', 'No image selected');
+      }
+    });
+  }
+
   const cards = document.querySelectorAll('.slide-card');
   cards.forEach(card => {
     const dropzone = card.querySelector('.slide-dropzone');
     const fileInput = card.querySelector('.file-input');
     const slideNum = card.getAttribute('data-slide');
 
-    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('click', event => {
+      if (event.target !== fileInput) fileInput.click();
+    });
+    dropzone.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        fileInput.click();
+      }
+    });
 
     fileInput.addEventListener('change', (e) => {
       if (e.target.files && e.target.files[0]) {
@@ -819,16 +899,16 @@ function initSlideManager() {
 
     dropzone.addEventListener('dragover', (e) => {
       e.preventDefault();
-      dropzone.style.borderColor = '#f59e0b';
+      dropzone.classList.add('dragging');
     });
 
     dropzone.addEventListener('dragleave', () => {
-      dropzone.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+      dropzone.classList.remove('dragging');
     });
 
     dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
-      dropzone.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+      dropzone.classList.remove('dragging');
       if (e.dataTransfer.files && e.dataTransfer.files[0]) {
         handleFileSelect(slideNum, e.dataTransfer.files[0]);
       }
@@ -837,22 +917,16 @@ function initSlideManager() {
 
   document.getElementById('validateSlideSetBtn').addEventListener('click', async () => {
     const btn = document.getElementById('validateSlideSetBtn');
-    btn.textContent = 'Validating...';
+    const originalLabel = btn.textContent;
+    btn.textContent = 'Checking files…';
+    btn.disabled = true;
     try {
-      const res = await fetch('/api/validate-slide-layout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          slides: [
-            { hasImage: true }, { hasImage: true }, { hasImage: true },
-            { hasImage: true }, { hasImage: true }, { hasImage: true }, { hasImage: true }
-          ]
-        })
-      });
-      const data = await res.json();
-      alert(`Pre-flight Check Passed!\nAll 7 modules meet Amazon's 970x600 px banner criteria and 2MB file limit.\nReady for SP-API S3 upload.`);
+      await validateSlideAssets();
+    } catch (err) {
+      showToast(`Could not validate slide files: ${err.message}`, 'error');
     } finally {
-      btn.textContent = 'Run Pre-flight Validation';
+      btn.textContent = originalLabel;
+      btn.disabled = false;
     }
   });
 
@@ -862,40 +936,44 @@ function initSlideManager() {
       const asinInput = document.getElementById('slideManagerAsinInput');
       const baseDirInput = document.getElementById('slideManagerBaseDirInput');
       const statusSpan = document.getElementById('loadLocalSlidesStatus');
-      const asin = asinInput ? asinInput.value.trim().toUpperCase() : 'B09LYW9P2F';
+      const asin = asinInput ? asinInput.value.trim().toUpperCase() : '';
       const baseDir = baseDirInput ? baseDirInput.value.trim() : '';
-      if (!asin) return;
+      if (!/^B0[A-Z0-9]{8}$/.test(asin)) {
+        if (statusSpan) statusSpan.textContent = 'Enter a valid ASIN first.';
+        return;
+      }
 
-      loadLocalBtn.textContent = 'Loading...';
+      loadLocalBtn.textContent = 'Loading…';
+      loadLocalBtn.disabled = true;
       try {
         const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
         const res = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
+        if (!res.ok) throw new Error(`Asset request failed (${res.status})`);
         const data = await res.json();
+        state.localSlides = {};
+        state.localSlidesAsin = asin;
         if (data && data.slides && data.slides.length > 0) {
           data.slides.forEach(s => {
+            if (s.slideIndex < 1 || s.slideIndex > 7 || !String(s.url || '').startsWith('/api/asin-slide-image/')) return;
+            state.localSlides[s.slideIndex] = s;
             const preview = document.getElementById(`preview${s.slideIndex}`);
             if (preview) {
-              preview.innerHTML = `
-                <img src="${s.url}" style="max-height:80px; max-width:100%; border-radius:4px; margin-bottom:4px;" alt="Slide ${s.slideIndex}">
-                <p style="font-size:11px; color:#10b981; font-weight:600;">✓ ${s.fileName}</p>
-                <small style="color:#94a3b8;">${(s.size / 1024).toFixed(0)} KB (from ${s.fileName})</small>
-              `;
+              renderSlidePreview(preview, s.url, s.fileName, `${(s.size / 1024).toFixed(0)} KB on application host`);
             }
           });
-          statusSpan.textContent = `✓ Loaded ${data.slides.length} slides from ${data.folder || (baseDir + '/' + asin)}`;
-          statusSpan.style.color = '#10b981';
-          showToast(`✓ Loaded ${data.slides.length} A+ banner slides for ${asin}!`, 'success');
+          const loadedCount = Object.keys(state.localSlides).length;
+          statusSpan.textContent = `${loadedCount} slide files found for ${asin}.`;
+          showToast(`${loadedCount} slide files found for ${asin}.`, loadedCount ? 'success' : 'info');
         } else {
-          statusSpan.textContent = `❌ No A+ slide files found in ${data.folder || (baseDir ? baseDir + '/' + asin : 'ASIN folder')}`;
-          statusSpan.style.color = '#ef4444';
-          showToast(`No A+ slide files found for ${asin}. Checked: ${data.folder || (baseDir ? baseDir + '/' + asin : 'ASIN folder')}`, 'info');
+          statusSpan.textContent = `No slide files found for ${asin}.`;
+          showToast(`No slide files found for ${asin}.`, 'info');
         }
       } catch (err) {
-        statusSpan.textContent = `❌ Error: ${err.message}`;
-        statusSpan.style.color = '#ef4444';
-        showToast(`Failed loading slides: ${err.message}`, 'error');
+        statusSpan.textContent = `Could not load assets: ${err.message}`;
+        showToast(`Could not load slide files: ${err.message}`, 'error');
       } finally {
-        loadLocalBtn.innerHTML = '<span class="icon">🔍</span> Sync & Load ASIN Slides';
+        loadLocalBtn.textContent = 'Load ASIN assets';
+        loadLocalBtn.disabled = false;
       }
     });
   }
@@ -908,35 +986,153 @@ function initSlideManager() {
 
       const statusSpan = document.getElementById('loadLocalSlidesStatus');
       if (statusSpan) {
-        statusSpan.textContent = `⏳ Optimizing slide graphics...`;
+        statusSpan.textContent = 'Optimizing selected slide assets…';
         statusSpan.style.color = '#f59e0b';
+      }
+
+      const asin = document.getElementById('slideManagerAsinInput').value.trim().toUpperCase();
+      if (!/^B0[A-Z0-9]{8}$/.test(asin)) {
+        statusSpan.textContent = 'Enter a valid target ASIN before browsing for slide files.';
+        return;
+      }
+      const asinFiles = files.filter(file => String(file.webkitRelativePath || '').toUpperCase().includes(asin));
+      if (asinFiles.length === 0) {
+        statusSpan.textContent = `The selected folder does not contain a folder named ${asin}.`;
+        return;
       }
 
       let loadedCount = 0;
       for (let i = 1; i <= 7; i++) {
         const regex = new RegExp(`^A\\+?\\s*${i}\\.(jpe?g|png)$|^Slide[-_ ]?${i}\\.(jpe?g|png)$|^0?${i}\\.(jpe?g|png)$`, 'i');
-        const file = files.find(f => regex.test(f.name));
+        const file = asinFiles.find(f => regex.test(f.name));
         if (file) {
           await handleFileSelect(i, file);
           loadedCount++;
         }
       }
       if (statusSpan) {
-        statusSpan.textContent = `✓ Loaded & optimized ${loadedCount} slides! Ready to publish.`;
-        statusSpan.style.color = '#10b981';
+        statusSpan.textContent = `Loaded ${loadedCount} slide files for ${asin}. Run preflight before publishing.`;
       }
     });
   }
 
-  document.getElementById('applyToAsinBtn').addEventListener('click', () => {
+  document.getElementById('applyToAsinBtn').addEventListener('click', async () => {
     const asinInput = document.getElementById('slideManagerAsinInput');
-    const defaultAsin = asinInput ? asinInput.value.trim().toUpperCase() : 'B09LYW9P2F';
-    const asin = prompt('Enter target ASIN for this 7-Slide A+ stack (e.g. B0...):', defaultAsin);
-    if (asin && asin.trim()) {
-      const cleanAsin = asin.trim().toUpperCase();
-      const item = (state.allListings || state.loadedItems || []).find(i => i.asin === cleanAsin);
-      startBatch([cleanAsin], item ? [item] : null, true);
+    const asin = asinInput ? asinInput.value.trim().toUpperCase() : '';
+    if (!/^B0[A-Z0-9]{8}$/.test(asin)) return showToast('Enter a valid target ASIN.', 'error');
+    const item = (state.allListings || []).find(listing => String(listing.asin).toUpperCase() === asin);
+    if (!item) return showToast('Load this listing into the catalog before publishing.', 'error');
+    const validation = await validateSlideAssets();
+    if (validation.validCount !== 7) {
+      showToast('Resolve all seven slide checks before publishing.', 'error');
+      return;
     }
+    startBatch([asin], true);
+  });
+}
+
+function renderSlidePreview(preview, src, fileName, detail) {
+  preview.replaceChildren();
+  if (src) {
+    const image = document.createElement('img');
+    image.src = src;
+    image.alt = fileName || 'Selected slide image';
+    image.loading = 'lazy';
+    preview.append(image);
+  }
+  const name = document.createElement('p');
+  name.className = 'slide-file-name';
+  name.textContent = fileName || 'Slide image';
+  const size = document.createElement('small');
+  size.textContent = detail;
+  preview.append(name, size);
+}
+
+async function validateSlideAssets() {
+  const asin = document.getElementById('slideManagerAsinInput').value.trim().toUpperCase();
+  const baseDir = document.getElementById('slideManagerBaseDirInput').value.trim();
+  const tier = document.getElementById('aplusContentTier').value;
+  const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
+  const maxHeight = 600;
+  const maxBytes = 2 * 1024 * 1024;
+
+  const uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
+  let localSlides = state.localSlidesAsin === asin ? state.localSlides : {};
+  if (Object.keys(uploadedSlides).length === 0 && Object.keys(localSlides).length === 0 && /^B0[A-Z0-9]{8}$/.test(asin)) {
+    const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
+    const response = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
+    if (!response.ok) throw new Error(`Asset request failed (${response.status})`);
+    const data = await response.json();
+    localSlides = Object.fromEntries((data.slides || []).filter(slide => slide.slideIndex >= 1 && slide.slideIndex <= 7).map(slide => [slide.slideIndex, slide]));
+    state.localSlides = localSlides;
+    state.localSlidesAsin = asin;
+  }
+
+  const results = await Promise.all(Array.from({ length: 7 }, async (_, index) => {
+    const slideIndex = index + 1;
+    const uploaded = uploadedSlides[slideIndex];
+    const local = localSlides[slideIndex];
+    const fileName = uploaded?.name || local?.fileName || '';
+    const size = uploaded?.size ?? local?.size ?? 0;
+    let width = uploaded?.width || 0;
+    let height = uploaded?.height || 0;
+    const supported = uploaded ? Boolean(uploaded.dataBase64) : Boolean(local && /\.(jpe?g|png)$/i.test(fileName));
+
+    if (local && !uploaded && local.url && !width && !height) {
+      const dimensions = await readImageDimensions(local.url);
+      width = dimensions.width;
+      height = dimensions.height;
+    }
+
+    const issues = [];
+    if (!uploaded && !local) issues.push('Missing image');
+    else if (!supported) issues.push('Unsupported or unreadable image');
+    else {
+      if (!width || !height) issues.push('Dimensions unavailable');
+      else if (width > maxWidth || height > maxHeight) issues.push(`Exceeds ${maxWidth} × ${maxHeight}px limit`);
+      if (size > maxBytes) issues.push('Output exceeds 2 MB');
+    }
+
+    return {
+      slideIndex,
+      fileName,
+      width,
+      height,
+      size,
+      valid: issues.length === 0,
+      message: issues.length ? issues.join(' · ') : `${width} × ${height}px · ${(size / 1024).toFixed(0)} KB`
+    };
+  }));
+
+  const checklist = document.getElementById('preflightChecklist');
+  checklist.replaceChildren();
+  results.forEach(result => {
+    const item = document.createElement('div');
+    item.className = `check-item ${result.valid ? 'check-pass' : 'check-fail'}`;
+    const icon = document.createElement('span');
+    icon.className = 'check-icon';
+    icon.textContent = result.valid ? '✓' : '—';
+    const details = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = `Slide ${result.slideIndex}${result.fileName ? ` · ${result.fileName}` : ''}`;
+    const message = document.createElement('p');
+    message.textContent = result.message;
+    details.append(title, message);
+    item.append(icon, details);
+    checklist.append(item);
+  });
+
+  const validCount = results.filter(result => result.valid).length;
+  showToast(`${validCount} of 7 slide files meet the configured file checks.`, validCount === 7 ? 'success' : 'info');
+  return { results, validCount };
+}
+
+function readImageDimensions(src) {
+  return new Promise(resolve => {
+    const image = new Image();
+    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+    image.onerror = () => resolve({ width: 0, height: 0 });
+    image.src = src;
   });
 }
 
@@ -945,7 +1141,7 @@ function initSlideManager() {
  */
 function compressImageFile(file, maxWidth = 1464, maxHeight = 1080, quality = 0.82) {
   return new Promise((resolve) => {
-    if (!file || !file.type.startsWith('image/')) {
+    if (!file || !/^image\/(jpeg|png)$/i.test(file.type)) {
       return resolve({ dataBase64: null, size: 0, originalSize: file ? file.size : 0, width: 0, height: 0 });
     }
 
@@ -967,31 +1163,22 @@ function compressImageFile(file, maxWidth = 1464, maxHeight = 1080, quality = 0.
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve({ dataBase64: null, size: 0, originalSize: file.size, width: 0, height: 0 });
         // Clean white background in case of transparent PNGs
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const compressedBase64 = canvas.toDataURL('image/jpeg', quality);
-        const approxBytes = Math.round((compressedBase64.length * 3) / 4);
-
-        resolve({
-          dataBase64: compressedBase64,
-          width,
-          height,
-          size: approxBytes,
-          originalSize: file.size
-        });
+        try {
+          const compressedBase64 = canvas.toDataURL('image/jpeg', quality);
+          const approxBytes = Math.round((compressedBase64.length * 3) / 4);
+          resolve({ dataBase64: compressedBase64, width, height, size: approxBytes, originalSize: file.size });
+        } catch (_) {
+          resolve({ dataBase64: null, size: 0, originalSize: file.size, width: 0, height: 0 });
+        }
       };
       img.onerror = () => {
-        // Fallback: If image cannot be rendered into canvas, return raw base64
-        resolve({
-          dataBase64: e.target.result,
-          width: 0,
-          height: 0,
-          size: file.size,
-          originalSize: file.size
-        });
+        resolve({ dataBase64: null, width: 0, height: 0, size: 0, originalSize: file.size });
       };
       img.src = e.target.result;
     };
@@ -1003,22 +1190,32 @@ function compressImageFile(file, maxWidth = 1464, maxHeight = 1080, quality = 0.
 }
 
 async function handleFileSelect(slideNum, file) {
+  const currentAsin = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase();
+  if (!/^B0[A-Z0-9]{8}$/.test(currentAsin || '')) {
+    showToast('Enter a target ASIN before selecting slide assets.', 'error');
+    return;
+  }
+  if (state.uploadedSlidesAsin !== currentAsin) state.uploadedSlides = {};
+  state.uploadedSlidesAsin = currentAsin;
   if (!state.uploadedSlides) state.uploadedSlides = {};
   const preview = document.getElementById(`preview${slideNum}`);
-  if (preview) {
-    preview.innerHTML = `
-      <div class="drop-placeholder">
-        <span class="drop-icon">⏳</span>
-        <p style="font-size:11px; color:#f59e0b;">Optimizing ${file.name}...</p>
-      </div>
-    `;
+  if (!/^image\/(jpeg|png)$/i.test(file.type) || !/\.(jpe?g|png)$/i.test(file.name)) {
+    showToast('Choose a JPEG or PNG image.', 'error');
+    return;
   }
+  if (preview) renderSlidePreview(preview, '', file.name, 'Preparing image…');
 
   const tier = document.getElementById('aplusContentTier')?.value || 'PREMIUM';
   const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
-  const maxHeight = tier === 'PREMIUM' ? 1080 : 600;
+  const maxHeight = 600;
 
   const res = await compressImageFile(file, maxWidth, maxHeight, 0.82);
+  if (!res.dataBase64) {
+    delete state.uploadedSlides[slideNum];
+    if (preview) renderSlidePreview(preview, '', file.name, 'The image could not be read. Choose another file.');
+    showToast(`Could not read ${file.name}. Choose another image.`, 'error');
+    return;
+  }
 
   state.uploadedSlides[slideNum] = {
     slideIndex: parseInt(slideNum, 10),
@@ -1029,132 +1226,139 @@ async function handleFileSelect(slideNum, file) {
     dataBase64: res.dataBase64
   };
 
-  if (preview && res.dataBase64) {
+  if (preview) {
     const origKb = (res.originalSize / 1024).toFixed(0);
     const compKb = (res.size / 1024).toFixed(0);
-    preview.innerHTML = `
-      <img src="${res.dataBase64}" style="max-height:80px; max-width:100%; border-radius:4px; margin-bottom:4px;" alt="Slide ${slideNum}">
-      <p style="font-size:11px; color:#10b981; font-weight:600;">✓ ${file.name}</p>
-      <small style="color:#94a3b8;">${compKb} KB (optimized from ${origKb} KB, ${res.width}×${res.height})</small>
-    `;
+    renderSlidePreview(preview, res.dataBase64, file.name, `${compKb} KB · optimized from ${origKb} KB · ${res.width} × ${res.height}px`);
   }
 }
 
 // ==========================================================================
-// 4. Bulk Queue & Rate-Limiter Engine
+// 4. Publication Queue
 // ==========================================================================
 function initBulkQueue() {
   document.getElementById('startBulkAllBtn').addEventListener('click', () => {
-    if (confirm('Start automated bulk A+ update for all listings in catalog?')) {
-      startBatch();
+    const count = state.allListings?.length || 0;
+    if (!count) return showToast('Load a catalog before starting a bulk update.', 'error');
+    if (confirm(`Start publication for all ${count} catalog listings?`)) startBatch();
+  });
+
+  document.getElementById('stopQueueBtn').addEventListener('click', async () => {
+    const button = document.getElementById('stopQueueBtn');
+    button.disabled = true;
+    try {
+      const res = await fetch('/api/cancel-batch', { method: 'POST' });
+      const result = await res.json();
+      if (!res.ok || !result.success) throw new Error(result.message || 'The queue could not be cancelled.');
+      appendLog('Cancellation requested. The current listing will finish before the queue stops.', 'info');
+    } catch (err) {
+      button.disabled = false;
+      showToast(`Could not cancel the queue: ${err.message}`, 'error');
     }
   });
 
   document.getElementById('clearLogsBtn').addEventListener('click', () => {
-    document.getElementById('terminalLog').innerHTML = `
-      <div class="term-line info">[System] Log cleared. Ready for next batch...</div>
-    `;
+    const terminal = document.getElementById('terminalLog');
+    terminal.replaceChildren();
+    const empty = document.createElement('p');
+    empty.className = 'queue-empty';
+    empty.textContent = 'Log cleared.';
+    terminal.append(empty);
   });
 
-  // Keep headline checkboxes and premium module types synchronized between tabs
   const slideHeadline = document.getElementById('includeBannerHeadline');
   const queueHeadline = document.getElementById('queueIncludeBannerHeadline');
   if (slideHeadline && queueHeadline) {
-    slideHeadline.addEventListener('change', (e) => { queueHeadline.checked = e.target.checked; });
-    queueHeadline.addEventListener('change', (e) => { slideHeadline.checked = e.target.checked; });
+    slideHeadline.addEventListener('change', event => { queueHeadline.checked = event.target.checked; });
+    queueHeadline.addEventListener('change', event => { slideHeadline.checked = event.target.checked; });
   }
 
-  const slidePremType = document.getElementById('premiumModuleTypeSelect');
-  const queuePremType = document.getElementById('queuePremiumTypeSelect');
-  if (slidePremType && queuePremType) {
-    slidePremType.addEventListener('change', (e) => { queuePremType.value = e.target.value; });
-    queuePremType.addEventListener('change', (e) => { slidePremType.value = e.target.value; });
+  const slideType = document.getElementById('premiumModuleTypeSelect');
+  const queueType = document.getElementById('queuePremiumTypeSelect');
+  if (slideType && queueType) {
+    slideType.addEventListener('change', event => { queueType.value = event.target.value; });
+    queueType.addEventListener('change', event => { slideType.value = event.target.value; });
   }
 
   const slideTier = document.getElementById('aplusContentTier');
   const queueTier = document.getElementById('queueAplusTier');
   if (slideTier && queueTier) {
-    slideTier.addEventListener('change', (e) => { queueTier.value = e.target.value; });
-    queueTier.addEventListener('change', (e) => { slideTier.value = e.target.value; });
+    const syncTier = value => {
+      slideTier.value = value;
+      queueTier.value = value;
+      if (slideType) slideType.disabled = value === 'STANDARD';
+      if (queueType) queueType.disabled = value === 'STANDARD';
+      const dimensions = value === 'PREMIUM' ? '1464 × 600 px' : '970 × 600 px';
+      document.querySelectorAll('.slide-dim').forEach(label => { label.textContent = dimensions; });
+    };
+    slideTier.addEventListener('change', event => syncTier(event.target.value));
+    queueTier.addEventListener('change', event => syncTier(event.target.value));
+    syncTier(queueTier.value);
   }
+  pollBatchStatus();
 }
 
-async function startBatch(asins = null, customItems = null, includeClientSlides = false) {
+async function startBatch(asins = null, includeClientSlides = false) {
   switchTab('queue-tab');
-  const btn = document.getElementById('startBulkAllBtn');
-  if (btn) btn.disabled = true;
-
-  // Resolve items to guarantee server receives minimal valid listing payload
-  let itemsToSend = customItems;
-  const catalog = state.allListings || state.loadedItems || [];
-  if (!itemsToSend && asins && asins.length > 0) {
-    itemsToSend = catalog.filter(i => asins.includes(i.asin));
-  } else if (!itemsToSend && (!asins || asins.length === 0)) {
-    // If running bulk on entire catalog without preselection, send top 50
-    itemsToSend = catalog.slice(0, 50);
+  const startButton = document.getElementById('startBulkAllBtn');
+  const stopButton = document.getElementById('stopQueueBtn');
+  const catalog = state.allListings || [];
+  if (!asins?.length && !catalog.length) {
+    showToast('Load a catalog before starting a publication job.', 'error');
+    return false;
   }
 
-  // Strip catalog items to minimal necessary payload (asin, sku, title)
-  if (itemsToSend && Array.isArray(itemsToSend)) {
-    itemsToSend = itemsToSend.map(i => ({
-      asin: i.asin,
-      sku: i.sku || `SKU-${i.asin}`,
-      title: i.title || i.asin
-    }));
-  }
-
-  // Determine whether to send client-uploaded slides (from 7-Slide Manager)
-  let clientSlides = undefined;
-  if (state.uploadedSlides && Object.keys(state.uploadedSlides).length > 0) {
-    // Only send slides if:
-    // 1) Explicitly asked (from Slide Manager "Publish to Target ASIN" button), OR
-    // 2) Processing a single ASIN that matches or is being pushed
-    const isSingleAsin = asins && asins.length === 1;
-    if (includeClientSlides || isSingleAsin) {
-      clientSlides = Object.values(state.uploadedSlides).map(s => ({
-        slideIndex: s.slideIndex,
-        name: s.name,
-        size: s.size,
-        dataBase64: s.dataBase64
-      }));
+  if (asins?.length) {
+    const listingMap = new Map(catalog.map(item => [String(item.asin || '').toUpperCase(), item]));
+    const missing = asins.filter(asin => !listingMap.has(String(asin).toUpperCase()));
+    if (missing.length) {
+      showToast(`Add ${missing.join(', ')} to the catalog before publishing.`, 'error');
+      return false;
     }
   }
 
+  let clientSlides;
+  if (includeClientSlides && asins?.length === 1 && state.uploadedSlidesAsin === String(asins[0]).toUpperCase() && Object.keys(state.uploadedSlides).length) {
+    clientSlides = Object.values(state.uploadedSlides).map(slide => ({
+      slideIndex: slide.slideIndex,
+      name: slide.name,
+      size: slide.size,
+      dataBase64: slide.dataBase64
+    }));
+  }
+
   const activeCreds = getActiveSpapiCredentials();
-  const tier = (state.activeTab === 'queue-tab' ? document.getElementById('queueAplusTier')?.value : document.getElementById('aplusContentTier')?.value) || 'PREMIUM';
-  const premiumType = (state.activeTab === 'queue-tab' ? document.getElementById('queuePremiumTypeSelect')?.value : document.getElementById('premiumModuleTypeSelect')?.value) || 'PREMIUM_FULL_BACKGROUND_IMAGE';
-  const includeHeadline = state.activeTab === 'queue-tab'
-    ? Boolean(document.getElementById('queueIncludeBannerHeadline')?.checked)
-    : Boolean(document.getElementById('includeBannerHeadline')?.checked);
+  const tier = document.getElementById('queueAplusTier')?.value || 'PREMIUM';
+  const premiumType = document.getElementById('queuePremiumTypeSelect')?.value || 'PREMIUM_FULL_BACKGROUND_IMAGE';
+  const includeHeadline = Boolean(document.getElementById('queueIncludeBannerHeadline')?.checked);
+  const baseDir = document.getElementById('slideManagerBaseDirInput')?.value?.trim()
+    || document.getElementById('cfgGraphicsDir')?.value?.trim()
+    || localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR)
+    || undefined;
 
-  // Track target ASINs so we can mark them Approved & Live when batch completes
-  state.lastBatchAsins = (asins && asins.length > 0) ? asins : (itemsToSend ? itemsToSend.map(i => i.asin) : null);
-
-  const baseDir = document.getElementById('slideManagerBaseDirInput')?.value?.trim() || 
-                  document.getElementById('cfgGraphicsDir')?.value?.trim() || 
-                  localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR) || 
-                  undefined;
-
-  const payloadObj = { 
-    asins, 
-    items: (itemsToSend && itemsToSend.length > 0) ? itemsToSend : undefined,
-    credentials: (activeCreds && activeCreds.clientId) ? activeCreds : undefined,
+  const payloadObj = {
+    asins: asins?.length ? asins : undefined,
+    credentials: activeCreds.clientId ? activeCreds : undefined,
     clientSlides,
     tier,
     premiumType,
     includeHeadline,
     baseDir
   };
-
   const payloadStr = JSON.stringify(payloadObj);
-
-  // Vercel hard request payload limit is 4.5 MB. Guard at 4.0 MB.
   if (payloadStr.length > 4 * 1024 * 1024) {
     const mb = (payloadStr.length / (1024 * 1024)).toFixed(1);
-    alert(`Payload is too large (${mb} MB). Serverless requests must stay below 4 MB. Please clear slides or re-upload smaller images.`);
-    if (btn) btn.disabled = false;
-    return;
+    showToast(`The request is ${mb} MB. Reduce the selected slide assets and retry.`, 'error');
+    return false;
   }
+
+  startButton.disabled = true;
+  stopButton.disabled = true;
+  document.getElementById('terminalLog').replaceChildren();
+  document.getElementById('queueProgressBar').style.width = '0%';
+  document.getElementById('queueProgressText').textContent = 'Starting publication job…';
+  document.getElementById('queueEstimatedTime').textContent = '—';
+  ['qProcessed', 'qSuccess', 'qFailed'].forEach(id => { document.getElementById(id).textContent = '0'; });
 
   try {
     const res = await fetch('/api/start-bulk-batch', {
@@ -1162,101 +1366,84 @@ async function startBatch(asins = null, customItems = null, includeClientSlides 
       headers: { 'Content-Type': 'application/json' },
       body: payloadStr
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let errMsg = errText;
-      try {
-        const errJson = JSON.parse(errText);
-        errMsg = errJson.message || errJson.error || errText;
-      } catch (_) {}
-      if (res.status === 413) {
-        errMsg = 'Payload Too Large (HTTP 413): The uploaded slide images exceed Vercel serverless request limits (4.5 MB).';
-      }
-      throw new Error(`HTTP ${res.status}: ${errMsg.substring(0, 300)}`);
-    }
-
     const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || data.error || `Request failed (${res.status})`);
 
     state.activeBatchJobId = data.jobId;
-    appendLog(`[Job Started] ID: ${data.jobId} - Queued: ${data.totalQueued} items`, 'info');
-
-    // Poll status every 400ms
+    state.lastJobLogCount = 0;
+    appendLog(`Job ${data.jobId} started with ${data.totalQueued} listing${data.totalQueued === 1 ? '' : 's'}.`, 'info');
+    stopButton.disabled = false;
     if (state.batchPollInterval) clearInterval(state.batchPollInterval);
-    state.batchPollInterval = setInterval(pollBatchStatus, 400);
+    state.batchPollInterval = setInterval(pollBatchStatus, 1000);
+    await pollBatchStatus();
+    return true;
   } catch (err) {
-    alert('Failed to start batch: ' + err.message);
-    if (btn) btn.disabled = false;
+    startButton.disabled = false;
+    stopButton.disabled = true;
+    showToast(`Could not start publication: ${err.message}`, 'error');
+    return false;
   }
 }
 
 async function pollBatchStatus() {
   try {
     const res = await fetch('/api/batch-status');
-    if (!res.ok) return;
+    if (!res.ok) throw new Error(`Status request failed (${res.status})`);
     const job = await res.json();
-
     if (!job || job.status === 'IDLE') return;
+    if (job.status === 'RUNNING') {
+      document.getElementById('startBulkAllBtn').disabled = true;
+      document.getElementById('stopQueueBtn').disabled = Boolean(job.cancelRequested);
+      if (!state.batchPollInterval) state.batchPollInterval = setInterval(pollBatchStatus, 1000);
+    }
 
-    // Update progress bar
-    const pct = job.total > 0 ? Math.round((job.processed / job.total) * 100) : 0;
-    document.getElementById('queueProgressBar').style.width = `${pct}%`;
-    document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} Completed (${pct}%)`;
-
-    // Metrics
+    const percent = job.total ? Math.round((job.processed / job.total) * 100) : 0;
+    document.getElementById('queueProgressBar').style.width = `${percent}%`;
+    document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} completed (${percent}%)`;
     document.getElementById('qProcessed').textContent = job.processed;
     document.getElementById('qSuccess').textContent = job.successful;
     document.getElementById('qFailed').textContent = job.failed;
 
-    // Calculate time remaining
-    const remaining = job.total - job.processed;
-    const estSec = Math.ceil(remaining / 8);
-    const mins = Math.floor(estSec / 60);
-    const secs = estSec % 60;
-    document.getElementById('queueEstimatedTime').textContent = 
-      job.status === 'COMPLETED' ? 'Status: Completed!' : `Est. Time Remaining: ${mins}m ${secs}s`;
-
-    // Append logs
-    if (job.logs && job.logs.length > 0) {
-      const term = document.getElementById('terminalLog');
-      const latestLogs = job.logs.slice(-5);
-      latestLogs.forEach(l => {
-        if (!term.innerText.includes(l)) {
-          appendLog(l, l.includes('❌') ? 'error' : 'success');
-        }
-      });
+    const remaining = Math.max(0, job.total - job.processed);
+    const elapsedMs = Math.max(0, Date.now() - Date.parse(job.startTime || Date.now()));
+    const averageMs = job.processed > 0 ? elapsedMs / job.processed : 0;
+    const estimate = Math.ceil((averageMs * remaining) / 1000);
+    const minutes = Math.floor(estimate / 60);
+    const rest = estimate % 60;
+    if (job.status === 'COMPLETED') {
+      document.getElementById('queueEstimatedTime').textContent = 'Completed';
+    } else if (job.status === 'CANCELLED') {
+      document.getElementById('queueEstimatedTime').textContent = 'Cancelled';
+    } else if (job.status === 'FAILED') {
+      document.getElementById('queueEstimatedTime').textContent = 'Stopped';
+    } else {
+      document.getElementById('queueEstimatedTime').textContent = job.processed
+        ? `Estimated time remaining: ${minutes}m ${rest}s`
+        : 'Estimate available after the first listing';
     }
 
-    if (job.status === 'COMPLETED') {
+    if (Array.isArray(job.logs)) {
+      const start = state.lastJobLogCount || 0;
+      job.logs.slice(start).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : 'info'));
+      state.lastJobLogCount = job.logs.length;
+    }
+
+    if (['COMPLETED', 'CANCELLED', 'FAILED'].includes(job.status)) {
       clearInterval(state.batchPollInterval);
+      state.batchPollInterval = null;
       document.getElementById('startBulkAllBtn').disabled = false;
-      appendLog(`[Job Completed] Successfully processed ${job.successful} listings on amazon.in!`, 'success');
-      
-      // Update local state for pushed items so they are immediately reflected as Live / Approved
-      if (state.lastBatchAsins && state.allListings) {
-        const asinSet = new Set(state.lastBatchAsins.map(a => String(a).toUpperCase()));
-        state.allListings.forEach(it => {
-          if (it && it.asin && asinSet.has(it.asin.toUpperCase())) {
-            it.status = 'APPROVED';
-            it.liveOnAmazon = true;
-            it.moderationErrors = [];
-            it.auditTimestamp = new Date().toISOString();
-          }
-        });
-        try {
-          localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings));
-        } catch (_) {}
-      }
-      state.lastBatchAsins = null;
-      fetchListings(true); // Force refresh
+      document.getElementById('stopQueueBtn').disabled = true;
+      document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} processed · ${job.successful} succeeded · ${job.failed} failed`;
+      appendLog(job.status === 'COMPLETED' ? 'Job completed.' : job.status === 'CANCELLED' ? 'Job cancelled.' : 'Job stopped after an unexpected error.', job.failed || job.status === 'FAILED' ? 'error' : 'success');
+      await fetchListings();
     }
   } catch (err) {
-    console.error('Error polling batch:', err);
+    console.error('Could not read publication progress:', err);
   }
 }
-
 function appendLog(msg, type = 'info') {
   const term = document.getElementById('terminalLog');
+  term.querySelector('.queue-empty')?.remove();
   const div = document.createElement('div');
   div.className = `term-line ${type}`;
   div.textContent = msg;
@@ -1270,8 +1457,8 @@ function appendLog(msg, type = 'info') {
 async function fetchConfig() {
   try {
     const res = await fetch('/api/config');
+    if (!res.ok) throw new Error(`Configuration request failed (${res.status})`);
     const data = await res.json();
-    const hasStoredSpapi = Boolean(localStorage.getItem(STORAGE_KEYS.SPAPI));
 
     // Populate inputs from server .env if empty in DOM
     const marketplaceEl = document.getElementById('cfgMarketplace');
@@ -1282,9 +1469,8 @@ async function fetchConfig() {
     if (regionEl && !regionEl.value && data.awsRegion) {
       regionEl.value = data.awsRegion;
     }
-    if (!hasStoredSpapi) {
-      document.getElementById('cfgSandboxMode').checked = data.isSandbox;
-    }
+    state.isSandbox = Boolean(data.isSandbox);
+    document.getElementById('cfgSandboxMode').checked = state.isSandbox;
 
     if (data.endpoint && document.getElementById('cfgEndpoint')) {
       document.getElementById('cfgEndpoint').value = data.endpoint;
@@ -1296,17 +1482,23 @@ async function fetchConfig() {
       document.getElementById('cfgSellerId').placeholder = `Configured: ${data.sellerIdMasked}`;
     }
 
-    const isSandboxActive = document.getElementById('cfgSandboxMode') ? document.getElementById('cfgSandboxMode').checked : data.isSandbox;
-    const isConfigured = data.configured || (hasStoredSpapi && Boolean(getActiveSpapiCredentials().clientId));
+    const isSandboxActive = Boolean(data.isSandbox);
+    state.spApiConfigured = Boolean(data.configured);
+    const modeBadge = document.getElementById('sandboxBadge');
+    modeBadge.textContent = isSandboxActive ? 'Sandbox simulation' : data.configured ? 'Live SP-API' : 'Live mode · setup needed';
+    modeBadge.className = isSandboxActive || !data.configured ? 'pill-badge pill-sandbox' : 'pill-badge pill-approved';
+    const marketplaceBadge = document.getElementById('headerMarketplaceBadge');
+    if (marketplaceBadge) marketplaceBadge.textContent = data.marketplaceName || 'Amazon SP-API';
+    state.amazonHost = String(data.marketplaceName || '').match(/\((amazon\.[a-z.]+)\)/i)?.[1] || null;
+    updateSelectedCounter();
+    if (state.loadedItems) renderTable(state.loadedItems);
 
-    if (isConfigured) {
-      document.getElementById('sandboxBadge').textContent = isSandboxActive ? '🛡️ Sandbox Simulation' : '🟢 Live SP-API';
-      document.getElementById('sandboxBadge').className = isSandboxActive ? 'pill-badge pill-sandbox' : 'pill-badge pill-approved';
+    if (data.configured) {
       if (!document.getElementById('cfgClientSecret').value) {
-        document.getElementById('cfgClientSecret').placeholder = '•••••••••••••••• (Configured & Stored)';
+        document.getElementById('cfgClientSecret').placeholder = 'Configured on server';
       }
       if (!document.getElementById('cfgRefreshToken').value) {
-        document.getElementById('cfgRefreshToken').placeholder = '•••••••••••••••• (Refresh Token Configured)';
+        document.getElementById('cfgRefreshToken').placeholder = 'Configured on server';
       }
     }
 
@@ -1322,6 +1514,7 @@ async function fetchConfig() {
 async function fetchDbConfig() {
   try {
     const res = await fetch('/api/db-config');
+    if (!res.ok) throw new Error(`Database configuration request failed (${res.status})`);
     const data = await res.json();
 
     // Auto-populate inputs from server .env config whenever the input is currently empty
@@ -1343,10 +1536,9 @@ async function fetchDbConfig() {
     if (curAmz) ensureOption('selDbAmazonTable', curAmz);
     if (curProd) ensureOption('selDbProductsTable', curProd);
 
-    const hasStoredDb = Boolean(localStorage.getItem(STORAGE_KEYS.DB));
     const badge = document.getElementById('dbStatusBadge');
-    if (data.isConfigured || (hasStoredDb && Boolean(document.getElementById('cfgDbHost').value))) {
-      badge.textContent = 'Configured';
+    if (data.isConfigured) {
+      badge.textContent = 'Settings saved';
       badge.className = 'pill-badge pill-sandbox';
     } else {
       badge.textContent = 'Not Configured';
@@ -1381,7 +1573,11 @@ let allDiscoveredTables = [];
 
 function populateFilteredDropdown(selectEl, tables, currentVal, placeholder) {
   if (!selectEl) return;
-  selectEl.innerHTML = `<option value="">-- ${placeholder} --</option>`;
+  selectEl.replaceChildren();
+  const placeholderOption = document.createElement('option');
+  placeholderOption.value = '';
+  placeholderOption.textContent = `-- ${placeholder} --`;
+  selectEl.append(placeholderOption);
   tables.forEach(tableName => {
     const opt = document.createElement('option');
     opt.value = tableName;
@@ -1482,8 +1678,9 @@ function initSettings() {
         })
       });
       const data = await res.json();
-      showDbCallout('OMS Database settings & table filters saved successfully to local .env!', 'success');
-      fetchDbConfig();
+      if (!res.ok || !data.success) throw new Error(data.message || `Save failed (${res.status})`);
+      showDbCallout('Database settings saved on the application server.', 'success');
+      await fetchDbConfig();
     } catch (err) {
       showDbCallout('Failed to save DB config: ' + err.message, 'error');
     }
@@ -1510,26 +1707,26 @@ function initSettings() {
         body: JSON.stringify({ host, port, user, password, database })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         const tableList = data.tables || [];
-        showDbCallout(`✅ ${data.message} (${tableList.length} tables populated in dropdowns)`, 'success');
-        document.getElementById('dbStatusBadge').textContent = 'Connected ✅';
+        showDbCallout(`${data.message} (${tableList.length} tables available)`, 'success');
+        document.getElementById('dbStatusBadge').textContent = 'Connected';
         document.getElementById('dbStatusBadge').className = 'pill-badge pill-approved';
         renderDiscoveredTables(tableList);
       } else {
-        showDbCallout(`❌ Connection Failed: ${data.message}`, 'error');
-        document.getElementById('dbStatusBadge').textContent = 'Connection Error ❌';
+        showDbCallout(`Connection failed: ${data.message}`, 'error');
+        document.getElementById('dbStatusBadge').textContent = 'Connection error';
         document.getElementById('dbStatusBadge').className = 'pill-badge pill-danger';
       }
     } catch (err) {
-      showDbCallout(`❌ Error: ${err.message}`, 'error');
+      showDbCallout(`Error: ${err.message}`, 'error');
     }
   });
 
   // Fetch Real Listings from Database Button
   document.getElementById('syncOmsDbBtn').addEventListener('click', async () => {
     const syncBtn = document.getElementById('syncOmsDbBtn');
-    const origHtml = syncBtn.innerHTML;
+    const originalLabel = syncBtn.textContent;
 
     const host = document.getElementById('cfgDbHost').value.trim();
     const port = document.getElementById('cfgDbPort').value.trim();
@@ -1554,7 +1751,7 @@ function initSettings() {
     const amzJoinKey = document.getElementById('cfgDbAmzJoinKey').value.trim();
     const prodJoinKey = document.getElementById('cfgDbProdJoinKey').value.trim();
 
-    syncBtn.innerHTML = '<span class="icon">⏳</span> Querying Database & Loading Listings...';
+    syncBtn.textContent = 'Loading listings…';
     syncBtn.disabled = true;
     showDbCallout(`Connecting to database and running query on ${amazonTable}...`, 'info');
 
@@ -1573,36 +1770,30 @@ function initSettings() {
       const data = await res.json();
       const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
 
-      if (data.success) {
-        showDbCallout(`✅ Loaded ${data.count} listings in ${elapsed}s!`, 'success');
-        
-        // Immediately store and render listings locally (guarantees instant display on Vercel or any network)
-        if (data.items && data.items.length > 0) {
-          state.allListings = data.items;
-          state.loadedItems = data.items;
-          try {
-            localStorage.setItem('aplus_cached_listings', JSON.stringify(data.items));
-          } catch(e) {
-            console.warn('LocalStorage quota or storage error:', e);
-          }
-          state.currentPage = 1;
-          paginateAndRenderClientListings();
-        }
-
+      if (res.ok && data.success && Array.isArray(data.items)) {
+        showDbCallout(`Loaded ${data.items.length} listings in ${elapsed}s.`, 'success');
+        state.allListings = data.items;
+        state.loadedItems = data.items;
+        state.selectedAsins.clear();
+        state.catalogStatus = 'ready';
+        setCatalogStatus('ready', data.items.length ? 'Catalog loaded' : 'Catalog is empty');
+        try { localStorage.setItem('aplus_cached_listings', JSON.stringify(data.items)); } catch (_) {}
+        state.currentPage = 1;
+        paginateAndRenderClientListings();
         switchTab('listings-tab');
       } else {
-        showDbCallout(`❌ Sync Failed: ${data.message}`, 'error');
+        showDbCallout(`Sync failed: ${data.message || `Request failed (${res.status})`}`, 'error');
       }
     } catch (err) {
-      showDbCallout(`❌ Error: ${err.message}`, 'error');
+      showDbCallout(`Error: ${err.message}`, 'error');
     } finally {
-      syncBtn.innerHTML = origHtml;
+      syncBtn.textContent = originalLabel;
       syncBtn.disabled = false;
     }
   });
 
   // Auto-save credentials as user types to prevent any data loss on refresh
-  ['cfgClientId', 'cfgClientSecret', 'cfgRefreshToken', 'cfgSellerId', 'cfgAwsRegion', 'cfgMarketplace'].forEach(id => {
+  ['cfgAwsRegion', 'cfgMarketplace'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', saveCredentialsToStorage);
   });
@@ -1624,8 +1815,9 @@ function initSettings() {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      showCallout('SP-API settings saved securely to browser memory & local .env (protected mode 0600)!', 'success');
-      fetchConfig();
+      if (!res.ok || !data.success) throw new Error(data.message || `Save failed (${res.status})`);
+      showCallout('SP-API settings saved on the application server.', 'success');
+      await fetchConfig();
     } catch (err) {
       showCallout('Failed to save settings: ' + err.message, 'error');
     }
@@ -1635,13 +1827,9 @@ function initSettings() {
   const sandboxToggle = document.getElementById('cfgSandboxMode');
   if (sandboxToggle) {
     sandboxToggle.addEventListener('change', async (e) => {
+      const previousMode = state.isSandbox;
       const isSandbox = e.target.checked;
       saveCredentialsToStorage();
-      const badge = document.getElementById('sandboxBadge');
-      if (badge) {
-        badge.textContent = isSandbox ? '🛡️ Sandbox Simulation' : '🟢 Live SP-API';
-        badge.className = isSandbox ? 'pill-badge pill-sandbox' : 'pill-badge pill-approved';
-      }
       try {
         const res = await fetch('/api/toggle-sandbox', {
           method: 'POST',
@@ -1649,15 +1837,19 @@ function initSettings() {
           body: JSON.stringify({ isSandbox })
         });
         const data = await res.json();
-        if (data.success) {
+        if (res.ok && data.success) {
+          state.isSandbox = Boolean(data.isSandbox);
+          await fetchConfig();
           if (!isSandbox && !data.configured && !getActiveSpapiCredentials().clientId) {
-            showCallout('⚠️ Live Mode enabled, but Amazon SP-API credentials are not set. Live pushes will require valid SP-API credentials.', 'error');
+            showCallout('Live mode is enabled, but SP-API credentials are not configured.', 'error');
           } else {
             showCallout(data.message, isSandbox ? 'info' : 'success');
           }
-        }
+        } else throw new Error(data.message || `Mode update failed (${res.status})`);
       } catch (err) {
-        console.error('Failed to toggle sandbox mode:', err);
+        state.isSandbox = previousMode;
+        e.target.checked = Boolean(previousMode);
+        showCallout(`Could not change API mode: ${err.message}`, 'error');
       }
     });
   }
@@ -1678,14 +1870,14 @@ function initSettings() {
         body: JSON.stringify({ credentials: (activeCreds && activeCreds.clientId) ? activeCreds : undefined })
       });
       const data = await res.json();
-      if (data.success) {
-        showCallout(`✅ ${data.message}`, 'success');
-        fetchListings(); // Refresh main table
+      if (res.ok && data.success) {
+        showCallout(data.message, 'success');
+        await fetchListings();
       } else {
-        showCallout(`❌ Sync Failed: ${data.message}`, 'error');
+        showCallout(`Sync failed: ${data.message || `Request failed (${res.status})`}`, 'error');
       }
     } catch (err) {
-      showCallout(`❌ Error: ${err.message}`, 'error');
+      showCallout(`Error: ${err.message}`, 'error');
     }
   });
 
@@ -1693,7 +1885,7 @@ function initSettings() {
     const box = document.getElementById('connectionStatusBox');
     box.style.display = 'block';
     box.className = 'status-callout';
-    box.textContent = 'Testing connection with Amazon LWA and SP-API EU endpoint...';
+      box.textContent = state.isSandbox ? 'Checking configured sandbox mode…' : 'Testing the Amazon LWA and SP-API connection…';
 
     saveCredentialsToStorage();
     const payload = getActiveSpapiCredentials();
@@ -1705,14 +1897,14 @@ function initSettings() {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (data.success) {
-        showCallout(`✅ ${data.message} (${data.mode.toUpperCase()} mode)`, 'success');
-        fetchConfig();
+      if (res.ok && data.success) {
+        showCallout(`${data.message} (${data.mode.toUpperCase()} mode)`, data.mode === 'sandbox' ? 'info' : 'success');
+        await fetchConfig();
       } else {
-        showCallout(`❌ Connection Failed: ${data.message}`, 'error');
+        showCallout(`Connection failed: ${data.message || `Request failed (${res.status})`}`, 'error');
       }
     } catch (err) {
-      showCallout(`❌ Error: ${err.message}`, 'error');
+      showCallout(`Error: ${err.message}`, 'error');
     }
   });
 
@@ -1723,7 +1915,7 @@ function initSettings() {
       const box = document.getElementById('connectionStatusBox');
       box.style.display = 'block';
       box.className = 'status-callout';
-      box.innerHTML = '<strong>⏳ Running SP-API Pre-flight Diagnostics...</strong><br>Testing OAuth Token, Seller Participation, Upload Destinations, and A+ Content API...';
+      box.textContent = 'Running SP-API diagnostics…';
 
       saveCredentialsToStorage();
       const payload = getActiveSpapiCredentials();
@@ -1735,9 +1927,10 @@ function initSettings() {
           body: JSON.stringify(payload)
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(data.message || `Diagnostic request failed (${res.status})`);
         renderDiagnosticReport(data);
       } catch (err) {
-        showCallout(`❌ Diagnostic Error: ${err.message}`, 'error');
+        showCallout(`Diagnostic error: ${err.message}`, 'error');
       }
     });
   }
@@ -1774,8 +1967,8 @@ function initSettings() {
         return;
       }
 
-      const origHtml = scanGraphicsBtn.innerHTML;
-      scanGraphicsBtn.innerHTML = '<span class="icon">⏳</span> Scanning...';
+      const originalLabel = scanGraphicsBtn.textContent;
+      scanGraphicsBtn.textContent = 'Scanning…';
       scanGraphicsBtn.disabled = true;
       if (callout) {
         callout.style.display = 'block';
@@ -1790,9 +1983,10 @@ function initSettings() {
           body: JSON.stringify({ dirPath })
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Directory scan failed (${res.status})`);
 
         if (data.success && data.exists) {
-          localStorage.setItem(STORAGE_KEYS.GRAPHICS_DIR, data.path);
+          try { localStorage.setItem(STORAGE_KEYS.GRAPHICS_DIR, data.path); } catch (_) {}
           if (cfgGraphicsDirEl) cfgGraphicsDirEl.value = data.path;
           if (slideMgrBaseDirEl) slideMgrBaseDirEl.value = data.path;
 
@@ -1804,16 +1998,9 @@ function initSettings() {
           if (callout) {
             callout.style.display = 'block';
             callout.className = 'status-callout success';
-            let summaryText = `✅ ${data.message}`;
-            if (data.sampleFolders && data.sampleFolders.length > 0) {
-              const readySamples = data.sampleFolders.filter(f => f.slideCount > 0).map(f => `<strong>${f.asinOrFolder}</strong> (${f.slideCount} slides)`).slice(0, 5);
-              if (readySamples.length > 0) {
-                summaryText += `<div style="margin-top:6px; font-size:12px;">Sample ready ASINs: ${readySamples.join(', ')}</div>`;
-              }
-            }
-            callout.innerHTML = summaryText;
+            callout.textContent = data.message || 'Directory verified.';
           }
-          showToast(`✓ Graphics folder verified: ${data.totalFolders} folders, ${data.readyFolders} ready`, 'success');
+          showToast(`Graphics folder verified: ${data.totalFolders} folders, ${data.readyFolders} ready.`, 'success');
         } else {
           if (badge) {
             badge.textContent = data.exists ? 'No Slides' : 'Folder Not Created';
@@ -1822,17 +2009,17 @@ function initSettings() {
           if (callout) {
             callout.style.display = 'block';
             callout.className = 'status-callout warning';
-            callout.innerHTML = `⚠️ ${data.message || 'Directory could not be verified.'}`;
+            callout.textContent = data.message || 'Directory could not be verified.';
           }
         }
       } catch (err) {
         if (callout) {
           callout.style.display = 'block';
           callout.className = 'status-callout error';
-          callout.textContent = `❌ Scan error: ${err.message}`;
+          callout.textContent = `Scan error: ${err.message}`;
         }
       } finally {
-        scanGraphicsBtn.innerHTML = origHtml;
+        scanGraphicsBtn.textContent = originalLabel;
         scanGraphicsBtn.disabled = false;
       }
     });
@@ -1842,38 +2029,48 @@ function initSettings() {
 function renderDiagnosticReport(data) {
   const box = document.getElementById('connectionStatusBox');
   box.style.display = 'block';
-  box.className = `status-callout ${data.allPassed ? 'success' : 'error'}`;
+  box.className = `status-callout ${data.mode === 'sandbox' ? 'warning' : data.allPassed ? 'success' : 'error'}`;
+  box.replaceChildren();
 
-  let html = `<div style="font-weight:600; font-size:14px; margin-bottom:8px;">🔍 SP-API Permission Diagnostic Results:</div>`;
-  html += `<div style="font-size:12px; margin-bottom:12px; color:#cbd5e1;">Endpoint: <code>${data.endpoint || 'N/A'}</code> | Store: <code>${data.marketplaceId || 'A21TJRUUN4KGV'}</code> | Mode: <strong>${(data.mode || 'LIVE').toUpperCase()}</strong></div>`;
+  const heading = document.createElement('strong');
+  heading.className = 'diagnostic-heading';
+  heading.textContent = 'SP-API diagnostic results';
+  const summary = document.createElement('p');
+  summary.className = 'diagnostic-summary';
+  summary.textContent = data.summary || 'Diagnostic completed.';
+  const meta = document.createElement('p');
+  meta.className = 'diagnostic-meta';
+  meta.textContent = `Endpoint: ${data.endpoint || 'Unavailable'} · Marketplace: ${data.marketplaceId || 'Unavailable'} · Mode: ${(data.mode || 'unknown').toUpperCase()}`;
+  box.append(heading, summary, meta);
 
-  html += `<div style="display:flex; flex-direction:column; gap:6px; margin-bottom:14px;">`;
-  (data.steps || []).forEach(step => {
-    const isPass = step.status === 'PASS';
-    html += `
-      <div style="background:rgba(0,0,0,0.25); border-left:3px solid ${isPass ? '#10b981' : '#ef4444'}; padding:6px 10px; border-radius:4px; font-size:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>${step.name}</strong>
-          <span class="pill-badge ${isPass ? 'pill-approved' : 'pill-danger'}" style="font-size:10px;">${isPass ? 'PASS ✓' : 'FAIL ✗'}</span>
-        </div>
-        <div style="color:${isPass ? '#a7f3d0' : '#fca5a5'}; font-size:11.5px; margin-top:2px;">${step.message}</div>
-      </div>
-    `;
+  const steps = document.createElement('div');
+  steps.className = 'diagnostic-steps';
+  (Array.isArray(data.steps) ? data.steps : []).forEach(step => {
+    const row = document.createElement('div');
+    const status = String(step.status || 'UNKNOWN').toLowerCase();
+    row.className = `diagnostic-step ${status}`;
+    const name = document.createElement('strong');
+    name.textContent = String(step.name || 'Diagnostic step');
+    const badge = document.createElement('span');
+    badge.className = 'diagnostic-step-status';
+    badge.textContent = String(step.status || 'UNKNOWN');
+    const message = document.createElement('p');
+    message.textContent = String(step.message || 'No details returned.');
+    row.append(name, badge, message);
+    steps.append(row);
   });
-  html += `</div>`;
+  box.append(steps);
 
-  if (data.recommendations && data.recommendations.length > 0) {
-    html += `
-      <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.3); border-radius:6px; padding:10px 12px; font-size:12px;">
-        <strong style="color:#fbbf24;">⚠️ Recommended Fix:</strong>
-        <ul style="margin:6px 0 0 16px; padding:0; color:#fde68a;">
-          ${data.recommendations.map(r => `<li style="margin-bottom:4px;">${r}</li>`).join('')}
-        </ul>
-      </div>
-    `;
+  if (Array.isArray(data.recommendations) && data.recommendations.length) {
+    const recommendations = document.createElement('ul');
+    recommendations.className = 'diagnostic-recommendations';
+    data.recommendations.forEach(text => {
+      const item = document.createElement('li');
+      item.textContent = String(text);
+      recommendations.append(item);
+    });
+    box.append(recommendations);
   }
-
-  box.innerHTML = html;
 }
 
 function showDbCallout(msg, type) {
@@ -1894,37 +2091,15 @@ function showCallout(msg, type) {
 // 7. Modals
 // ==========================================================================
 function initModals() {
-  // Error modal
   document.getElementById('closeErrorModalBtn').addEventListener('click', () => closeModal('errorModal'));
   document.getElementById('closeModalActionBtn').addEventListener('click', () => closeModal('errorModal'));
   document.getElementById('resubmitAsinBtn').addEventListener('click', () => {
-    if (state.currentModalAsin) {
-      closeModal('errorModal');
-      startBatch([state.currentModalAsin]);
-    }
+    if (!state.currentModalAsin) return;
+    closeModal('errorModal');
+    startBatch([state.currentModalAsin]);
   });
 
-  // Bulk Upload modal
-  document.getElementById('closeBulkModalBtn').addEventListener('click', () => closeModal('bulkUploadModal'));
-  document.getElementById('cancelBulkModalBtn').addEventListener('click', () => closeModal('bulkUploadModal'));
-
-  const csvDrop = document.getElementById('csvDropArea');
-  const csvInput = document.getElementById('csvFileInput');
-
-  csvDrop.addEventListener('click', () => csvInput.click());
-
-  csvInput.addEventListener('change', (e) => {
-    if (e.target.files && e.target.files[0]) {
-      handleCsvFile(e.target.files[0]);
-    }
-  });
-
-  document.getElementById('processCsvBtn').addEventListener('click', () => {
-    closeModal('bulkUploadModal');
-    startBatch();
-  });
-
-  // Dedicated SKU & ASIN File Upload Modal
+  // Catalog import
   let selectedSkuAsinFile = null;
   const skuModal = document.getElementById('skuAsinUploadModal');
   if (skuModal) {
@@ -1937,7 +2112,15 @@ function initModals() {
     const skuFileName = document.getElementById('skuAsinFileName');
     const submitBtn = document.getElementById('submitSkuAsinBtn');
 
-    skuDrop.addEventListener('click', () => skuFileInput.click());
+    skuDrop.addEventListener('click', event => {
+      if (event.target !== skuFileInput) skuFileInput.click();
+    });
+    skuDrop.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        skuFileInput.click();
+      }
+    });
 
     skuFileInput.addEventListener('change', (e) => {
       if (e.target.files && e.target.files[0]) {
@@ -1947,11 +2130,11 @@ function initModals() {
       }
     });
 
-    skuDrop.addEventListener('dragover', (e) => { e.preventDefault(); skuDrop.style.borderColor = '#f59e0b'; });
-    skuDrop.addEventListener('dragleave', () => { skuDrop.style.borderColor = 'rgba(255, 255, 255, 0.12)'; });
+    skuDrop.addEventListener('dragover', (e) => { e.preventDefault(); skuDrop.classList.add('dragging'); });
+    skuDrop.addEventListener('dragleave', () => { skuDrop.classList.remove('dragging'); });
     skuDrop.addEventListener('drop', (e) => {
       e.preventDefault();
-      skuDrop.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+      skuDrop.classList.remove('dragging');
       if (e.dataTransfer.files && e.dataTransfer.files[0]) {
         selectedSkuAsinFile = e.dataTransfer.files[0];
         skuFileName.textContent = selectedSkuAsinFile.name;
@@ -1963,7 +2146,7 @@ function initModals() {
       const pasteText = document.getElementById('skuAsinPasteText').value.trim();
 
       if (!selectedSkuAsinFile && !pasteText) {
-        alert('Please choose a file or paste SKU & ASIN text.');
+        showToast('Choose a file or paste SKU and ASIN rows.', 'error');
         return;
       }
 
@@ -1988,57 +2171,98 @@ function initModals() {
         }
 
         const data = await res.json();
-        if (data.success) {
-          alert(`✅ ${data.message}`);
+        if (res.ok && data.success) {
           closeModal('skuAsinUploadModal');
           selectedSkuAsinFile = null;
           skuInfo.style.display = 'none';
+          skuFileInput.value = '';
           document.getElementById('skuAsinPasteText').value = '';
-          await fetchListings();
+          const refreshed = await fetchListings();
           switchTab('listings-tab');
+          showToast(refreshed ? `Imported ${data.count} catalog listing${data.count === 1 ? '' : 's'}.` : 'Import completed, but the catalog could not be refreshed.', refreshed ? 'success' : 'error');
         } else {
-          alert(`❌ Import Failed: ${data.message}`);
+          throw new Error(data.message || `Import failed (${res.status})`);
         }
       } catch (err) {
-        alert(`❌ Error: ${err.message}`);
+        showToast(`Could not import listings: ${err.message}`, 'error');
       } finally {
-        submitBtn.innerHTML = '<span class="icon">📥</span> Import Listings';
+        submitBtn.textContent = 'Import listings';
         submitBtn.disabled = false;
       }
     });
   }
+
+  document.querySelectorAll('.modal-overlay').forEach(modal => {
+    modal.addEventListener('click', event => {
+      if (event.target === modal) closeModal(modal.id);
+    });
+  });
+  document.addEventListener('keydown', event => {
+    const activeModal = document.querySelector('.modal-overlay.active');
+    if (!activeModal) return;
+    if (event.key === 'Escape') {
+      closeModal(activeModal.id);
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(activeModal.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]'))
+      .filter(element => !element.hidden && element.getClientRects().length);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
 }
 
 function openModal(id) {
-  document.getElementById(id).classList.add('active');
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  state.modalTrigger = document.activeElement;
+  modal.classList.add('active');
+  modal.setAttribute('aria-hidden', 'false');
+  modal.querySelector('button, input, textarea, select, [tabindex="0"]')?.focus();
 }
 
 function closeModal(id) {
-  document.getElementById(id).classList.remove('active');
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.classList.remove('active');
+  modal.setAttribute('aria-hidden', 'true');
+  if (state.modalTrigger instanceof HTMLElement && state.modalTrigger.isConnected) state.modalTrigger.focus();
+  state.modalTrigger = null;
 }
 
-function openErrorModal(item) {
+function openErrorModal(item, issueType = 'Moderation feedback') {
   state.currentModalAsin = item.asin;
   document.getElementById('modalAsinText').textContent = `${item.asin} (${item.sku})`;
+  document.getElementById('modalIssueType').textContent = issueType;
+  document.getElementById('modalInstruction').textContent = item.lastPublishError
+    ? 'The publication service reported this error:'
+    : 'Amazon moderation feedback reported for this listing:';
   const list = document.getElementById('modalErrorList');
-  list.innerHTML = '';
+  list.replaceChildren();
 
-  if (item.moderationErrors && item.moderationErrors.length > 0) {
-    item.moderationErrors.forEach(err => {
+  const errors = item.lastPublishError ? [item.lastPublishError] : (item.moderationErrors || []);
+  if (errors.length > 0) {
+    errors.forEach(err => {
       const div = document.createElement('div');
       div.className = 'error-badge-item';
-      div.textContent = `❌ ${err}`;
+      div.textContent = String(err);
       list.appendChild(div);
     });
   } else {
-    list.innerHTML = `<div style="color:#10b981;">No active rejection errors.</div>`;
+    const message = document.createElement('p');
+    message.textContent = 'No error details were returned.';
+    list.append(message);
   }
 
-  openModal('errorModal');
-}
+  document.getElementById('resubmitAsinBtn').hidden = !item.lastPublishError;
 
-function handleCsvFile(file) {
-  document.getElementById('csvFileName').textContent = file.name;
-  document.getElementById('csvFileInfo').style.display = 'flex';
-  document.getElementById('processCsvBtn').disabled = false;
+  openModal('errorModal');
 }
