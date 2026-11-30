@@ -230,8 +230,7 @@ app.post('/api/clear-listings', (req, res) => {
 // 1. Config & Settings
 app.get('/api/config', (req, res) => {
   const summary = spapi.getConfigSummary();
-  const homeDir = process.env.HOME || '/home/dave';
-  summary.graphicsDir = process.env.APLUS_GRAPHICS_DIR || path.join(homeDir, 'A+ Premium');
+  summary.graphicsDir = process.env.APLUS_GRAPHICS_DIR || getDefaultGraphicsDir();
   res.json(summary);
 });
 
@@ -607,23 +606,51 @@ app.post('/api/upload-sku-asin', upload.single('file'), (req, res) => {
   }
 });
 
+/** Returns candidate local graphics root directories, supporting both 'A+ Premium' and 'A+Premium'. */
+function getDefaultGraphicsRoots() {
+  const homeDir = process.env.HOME || '/home/dave';
+  const homeDesktop = path.resolve(homeDir, 'Desktop');
+  const folderNames = ['A+ Premium', 'A+Premium'];
+  const baseParents = [
+    homeDir,
+    homeDesktop,
+    path.join(homeDir, 'Documents'),
+    path.join(homeDir, 'Downloads')
+  ];
+  const roots = [];
+  for (const parent of baseParents) {
+    for (const name of folderNames) {
+      roots.push(path.join(parent, name));
+    }
+  }
+  roots.push(homeDesktop);
+  return roots;
+}
+
+/** Returns the first existing default graphics directory, or '~/A+ Premium' as fallback. */
+function getDefaultGraphicsDir() {
+  const roots = getDefaultGraphicsRoots();
+  for (const root of roots) {
+    try {
+      if (fs.existsSync(root) && fs.statSync(root).isDirectory() && path.basename(root) !== 'Desktop') {
+        return root;
+      }
+    } catch (_) {}
+  }
+  return roots[0];
+}
+
 // Helper: Discover local A+ banner files (A+1.jpg to A+7.jpg) for a given ASIN
 function getAplusSlideFilesForAsin(asin, customBaseDir = null) {
   const cleanAsin = String(asin || '').trim();
   if (!cleanAsin) return [];
 
-  const homeDir = process.env.HOME || '/home/dave';
-  const homeDesktop = path.resolve(homeDir, 'Desktop');
   const configuredDir = customBaseDir || process.env.APLUS_GRAPHICS_DIR;
 
   // Potential root base directories
   const candidateRoots = [
     configuredDir,
-    path.join(homeDir, 'A+ Premium'),
-    path.join(homeDesktop, 'A+ Premium'),
-    homeDesktop,
-    path.join(homeDir, 'Documents', 'A+ Premium'),
-    path.join(homeDir, 'Downloads', 'A+ Premium')
+    ...getDefaultGraphicsRoots()
   ].filter(Boolean).map(d => path.resolve(String(d).trim()));
 
   // Candidate directories MUST specifically point to THIS ASIN's subfolder
@@ -769,11 +796,15 @@ app.post('/api/scan-assets-dir', (req, res) => {
   const targetPath = path.resolve(requestedPath);
 
   if (!fs.existsSync(targetPath)) {
+    const message = process.env.VERCEL
+      ? `Cannot scan local folder '${targetPath}' from the hosted Vercel deployment. Run the app locally (npm start at http://localhost:3000) to scan folders on your computer.`
+      : `Folder '${targetPath}' does not exist on your computer yet. You can create it, add your ASIN folders inside, and re-scan anytime.`;
+
     return res.json({
       success: false,
       exists: false,
       path: targetPath,
-      message: `Folder '${targetPath}' does not exist on your computer yet. You can create it, add your ASIN folders inside, and re-scan anytime.`
+      message
     });
   }
 
