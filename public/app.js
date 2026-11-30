@@ -17,6 +17,7 @@ const state = {
   currentModalAsin: null,
   modalTrigger: null,
   isSandbox: null,
+  isVercel: false,
   spApiConfigured: false,
   amazonHost: null,
   uploadedSlides: {},
@@ -24,7 +25,16 @@ const state = {
   uploadedSlidesAsin: null,
   localSlidesAsin: null,
   assetTargetAsin: null,
-  catalogStatus: 'loading'
+  catalogStatus: 'loading',
+  browserFolder: {
+    rootName: '',
+    totalFolders: 0,
+    readyFolders: 0,
+    completeFolders: 0,
+    asins: new Map()
+  },
+  clientBatchRunning: false,
+  clientBatchCancelRequested: false
 };
 
 // LocalStorage Persistence Keys
@@ -486,7 +496,14 @@ function renderTable(items) {
     row.append(titleCell);
 
     const layoutCell = document.createElement('td');
-    layoutCell.textContent = Number(item.slideCount) > 0 ? `${item.slideCount} modules` : '—';
+    const browserSlides = state.browserFolder?.asins?.get(asin.toUpperCase());
+    if (Number(item.slideCount) > 0) {
+      layoutCell.textContent = `${item.slideCount} modules`;
+    } else if (browserSlides && browserSlides.size > 0) {
+      layoutCell.textContent = `${browserSlides.size} local slides`;
+    } else {
+      layoutCell.textContent = '—';
+    }
     row.append(layoutCell);
 
     const normalizedStatus = String(item.status || '').toUpperCase();
@@ -946,6 +963,19 @@ function initSlideManager() {
       loadLocalBtn.textContent = 'Loading…';
       loadLocalBtn.disabled = true;
       try {
+        if (state.browserFolder?.asins?.has(asin)) {
+          const loadedCount = await loadAsinSlidesFromBrowserFolder(asin);
+          showToast(`${loadedCount} slide file${loadedCount === 1 ? '' : 's'} loaded for ${asin} from '${state.browserFolder.rootName}'.`, loadedCount ? 'success' : 'info');
+          return;
+        }
+
+        if (state.isVercel && !state.browserFolder?.rootName) {
+          const msg = 'Use "Browse folder" (or "Browse & scan local folder" in Settings) to select your local A+ folder in the browser.';
+          if (statusSpan) statusSpan.textContent = msg;
+          showToast(msg, 'info');
+          return;
+        }
+
         const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
         const res = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
         if (!res.ok) throw new Error(`Asset request failed (${res.status})`);
@@ -965,8 +995,11 @@ function initSlideManager() {
           statusSpan.textContent = `${loadedCount} slide files found for ${asin}.`;
           showToast(`${loadedCount} slide files found for ${asin}.`, loadedCount ? 'success' : 'info');
         } else {
-          statusSpan.textContent = `No slide files found for ${asin}.`;
-          showToast(`No slide files found for ${asin}.`, 'info');
+          const emptyMsg = state.browserFolder?.rootName
+            ? `No slide files found for ${asin} in '${state.browserFolder.rootName}'.`
+            : `No slide files found for ${asin}.`;
+          statusSpan.textContent = emptyMsg;
+          showToast(emptyMsg, 'info');
         }
       } catch (err) {
         statusSpan.textContent = `Could not load assets: ${err.message}`;
@@ -986,33 +1019,31 @@ function initSlideManager() {
 
       const statusSpan = document.getElementById('loadLocalSlidesStatus');
       if (statusSpan) {
-        statusSpan.textContent = 'Optimizing selected slide assets…';
-        statusSpan.style.color = '#f59e0b';
+        statusSpan.textContent = 'Scanning selected folder…';
+        statusSpan.style.color = '';
       }
 
+      const summary = indexBrowserFolderFiles(files);
       const asin = document.getElementById('slideManagerAsinInput').value.trim().toUpperCase();
       if (!/^B0[A-Z0-9]{8}$/.test(asin)) {
-        statusSpan.textContent = 'Enter a valid target ASIN before browsing for slide files.';
-        return;
-      }
-      const asinFiles = files.filter(file => String(file.webkitRelativePath || '').toUpperCase().includes(asin));
-      if (asinFiles.length === 0) {
-        statusSpan.textContent = `The selected folder does not contain a folder named ${asin}.`;
+        const msg = `Indexed '${summary.rootName}' (${summary.readyFolders} ASIN folders with slides). Enter a Target ASIN and click Load ASIN assets.`;
+        if (statusSpan) statusSpan.textContent = msg;
+        showToast(msg, summary.readyFolders ? 'success' : 'info');
+        e.target.value = '';
         return;
       }
 
-      let loadedCount = 0;
-      for (let i = 1; i <= 7; i++) {
-        const regex = new RegExp(`^A\\+?\\s*${i}\\.(jpe?g|png)$|^Slide[-_ ]?${i}\\.(jpe?g|png)$|^0?${i}\\.(jpe?g|png)$`, 'i');
-        const file = asinFiles.find(f => regex.test(f.name));
-        if (file) {
-          await handleFileSelect(i, file);
-          loadedCount++;
-        }
+      if (!state.browserFolder.asins.has(asin)) {
+        const msg = `Scanned '${summary.rootName}' (${summary.readyFolders} ASIN folders ready), but no folder named ${asin} was found.`;
+        if (statusSpan) statusSpan.textContent = msg;
+        showToast(msg, 'info');
+        e.target.value = '';
+        return;
       }
-      if (statusSpan) {
-        statusSpan.textContent = `Loaded ${loadedCount} slide files for ${asin}. Run preflight before publishing.`;
-      }
+
+      const loadedCount = await loadAsinSlidesFromBrowserFolder(asin);
+      showToast(`Loaded ${loadedCount} slide file${loadedCount === 1 ? '' : 's'} for ${asin}.`, loadedCount ? 'success' : 'info');
+      e.target.value = '';
     });
   }
 
@@ -1029,6 +1060,172 @@ function initSlideManager() {
     }
     startBatch([asin], true);
   });
+}
+
+function getSlideMatchPriority(fileName) {
+  for (let slideNum = 1; slideNum <= 7; slideNum++) {
+    const patterns = [
+      new RegExp('^A\\+?\\s*' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^A\\s*\\+\\s*' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^A[-_]?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^Slide[-_ ]?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^0?' + slideNum + '[-_ ].*\\.(jpe?g|png)$', 'i'),
+      new RegExp('^0?' + slideNum + '\\.(jpe?g|png)$', 'i')
+    ];
+    for (let priority = 0; priority < patterns.length; priority++) {
+      if (patterns[priority].test(fileName)) {
+        return { slideNum, priority };
+      }
+    }
+  }
+  return null;
+}
+
+function indexBrowserFolderFiles(files) {
+  const asinCandidates = new Map(); // Map<FOLDER_UPPER, Map<slideNum, { file, depth, priority }>>
+  const allFolders = new Set();
+  let rootName = '';
+
+  for (const file of files) {
+    const relPath = String(file.webkitRelativePath || file.name || '');
+    const parts = relPath.split('/').filter(Boolean);
+    if (!rootName && parts.length > 0) rootName = parts[0];
+
+    if (parts.length >= 3) {
+      allFolders.add(parts[1].toUpperCase());
+    } else if (parts.length === 2) {
+      allFolders.add(parts[0].toUpperCase());
+    }
+
+    if (!/\.(jpe?g|png)$/i.test(file.name)) continue;
+    const match = getSlideMatchPriority(file.name);
+    if (!match) continue;
+
+    // Locate the ASIN folder segment (preferring immediate parent folder over deeper nested folders)
+    let folderKey = '';
+    let depth = 0;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      if (/^B0[A-Z0-9]{8}$/i.test(parts[i])) {
+        folderKey = parts[i].toUpperCase();
+        depth = (parts.length - 2) - i;
+        break;
+      }
+    }
+    if (!folderKey) {
+      folderKey = (parts.length >= 3 ? parts[parts.length - 2] : parts[0] || '').toUpperCase();
+      depth = 0;
+    }
+    if (!folderKey) continue;
+
+    allFolders.add(folderKey);
+    if (!asinCandidates.has(folderKey)) asinCandidates.set(folderKey, new Map());
+    const slideMap = asinCandidates.get(folderKey);
+    const existing = slideMap.get(match.slideNum);
+    if (!existing || depth < existing.depth || (depth === existing.depth && match.priority < existing.priority)) {
+      slideMap.set(match.slideNum, { file, depth, priority: match.priority });
+    }
+  }
+
+  const asins = new Map();
+  let readyFolders = 0;
+  let completeFolders = 0;
+  for (const [key, slideEntryMap] of asinCandidates.entries()) {
+    const fileMap = new Map();
+    for (const [slideNum, entry] of slideEntryMap.entries()) {
+      fileMap.set(slideNum, entry.file);
+    }
+    if (fileMap.size > 0) {
+      asins.set(key, fileMap);
+      readyFolders++;
+      if (fileMap.size === 7) completeFolders++;
+    }
+  }
+
+  const totalFolders = Math.max(allFolders.size, readyFolders);
+  state.browserFolder = {
+    rootName: rootName || 'Selected folder',
+    totalFolders,
+    readyFolders,
+    completeFolders,
+    asins
+  };
+
+  const catalogAsins = new Set((state.allListings || []).map(l => String(l.asin || '').toUpperCase()).filter(Boolean));
+  let catalogMatches = 0;
+  for (const asinKey of asins.keys()) {
+    if (catalogAsins.has(asinKey)) catalogMatches++;
+  }
+
+  const cfgInput = document.getElementById('cfgGraphicsDir');
+  const slideInput = document.getElementById('slideManagerBaseDirInput');
+  const syncInputWithRoot = (inputEl) => {
+    if (!inputEl) return;
+    const current = inputEl.value.trim();
+    const endsWithRoot = current && (current === rootName || current.endsWith(`/${rootName}`) || current.endsWith(`\\${rootName}`));
+    if (!endsWithRoot && rootName) {
+      inputEl.value = rootName;
+    }
+  };
+  syncInputWithRoot(cfgInput);
+  syncInputWithRoot(slideInput);
+
+  const badge = document.getElementById('assetsDirStatusBadge');
+  if (badge) {
+    badge.textContent = readyFolders > 0
+      ? `Browser Ready (${completeFolders} full · ${readyFolders} ASINs)`
+      : 'Browser Folder Empty';
+    badge.className = readyFolders > 0 ? 'pill-badge pill-approved' : 'pill-badge pill-draft';
+  }
+
+  const callout = document.getElementById('assetsDirScanCallout');
+  if (callout) {
+    callout.style.display = 'block';
+    callout.className = `status-callout ${readyFolders > 0 ? 'success' : 'warning'}`;
+    const matchText = catalogAsins.size > 0 ? `; ${catalogMatches} match loaded catalog listings` : '';
+    callout.textContent = `Scanned local folder '${state.browserFolder.rootName}' in browser: ${totalFolders} folders found, ${readyFolders} with slide images (${completeFolders} have all 7 slides${matchText}). Ready for Slide manager and Publication queue.`;
+  }
+
+  if (state.allListings?.length) {
+    paginateAndRenderClientListings();
+  }
+
+  return { ...state.browserFolder, catalogMatches };
+}
+
+async function loadAsinSlidesFromBrowserFolder(asin) {
+  const cleanAsin = String(asin || '').trim().toUpperCase();
+  const statusSpan = document.getElementById('loadLocalSlidesStatus');
+  const fileMap = state.browserFolder?.asins?.get(cleanAsin);
+  if (!fileMap || fileMap.size === 0) return 0;
+
+  if (statusSpan) {
+    statusSpan.textContent = `Loading slides for ${cleanAsin} from '${state.browserFolder.rootName}'…`;
+    statusSpan.style.color = '';
+  }
+
+  state.uploadedSlides = {};
+  state.uploadedSlidesAsin = cleanAsin;
+  state.localSlides = {};
+  state.localSlidesAsin = null;
+
+  for (let index = 1; index <= 7; index++) {
+    const preview = document.getElementById(`preview${index}`);
+    if (preview) renderSlidePreview(preview, '', '', 'No image selected');
+  }
+
+  let loadedCount = 0;
+  for (let slideNum = 1; slideNum <= 7; slideNum++) {
+    const file = fileMap.get(slideNum);
+    if (file) {
+      await handleFileSelect(slideNum, file);
+      loadedCount++;
+    }
+  }
+
+  if (statusSpan) {
+    statusSpan.textContent = `Loaded ${loadedCount} slide files for ${cleanAsin} from '${state.browserFolder.rootName}'. Run preflight before publishing.`;
+  }
+  return loadedCount;
 }
 
 function renderSlidePreview(preview, src, fileName, detail) {
@@ -1056,16 +1253,21 @@ async function validateSlideAssets() {
   const maxHeight = 600;
   const maxBytes = 2 * 1024 * 1024;
 
-  const uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
+  let uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
   let localSlides = state.localSlidesAsin === asin ? state.localSlides : {};
   if (Object.keys(uploadedSlides).length === 0 && Object.keys(localSlides).length === 0 && /^B0[A-Z0-9]{8}$/.test(asin)) {
-    const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
-    const response = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
-    if (!response.ok) throw new Error(`Asset request failed (${response.status})`);
-    const data = await response.json();
-    localSlides = Object.fromEntries((data.slides || []).filter(slide => slide.slideIndex >= 1 && slide.slideIndex <= 7).map(slide => [slide.slideIndex, slide]));
-    state.localSlides = localSlides;
-    state.localSlidesAsin = asin;
+    if (state.browserFolder?.asins?.has(asin)) {
+      await loadAsinSlidesFromBrowserFolder(asin);
+      uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
+    } else if (!state.isVercel) {
+      const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
+      const response = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
+      if (!response.ok) throw new Error(`Asset request failed (${response.status})`);
+      const data = await response.json();
+      localSlides = Object.fromEntries((data.slides || []).filter(slide => slide.slideIndex >= 1 && slide.slideIndex <= 7).map(slide => [slide.slideIndex, slide]));
+      state.localSlides = localSlides;
+      state.localSlidesAsin = asin;
+    }
   }
 
   const results = await Promise.all(Array.from({ length: 7 }, async (_, index) => {
@@ -1136,12 +1338,19 @@ function readImageDimensions(src) {
   });
 }
 
+function isSupportedImageFile(file) {
+  if (!file) return false;
+  const hasValidExt = /\.(jpe?g|png)$/i.test(file.name || '');
+  const hasValidMime = !file.type || /^image\/(jpeg|png)$/i.test(file.type);
+  return hasValidExt && hasValidMime;
+}
+
 /**
  * Efficiently downscale and compress images client-side to ensure serverless request payloads stay < 4 MB
  */
 function compressImageFile(file, maxWidth = 1464, maxHeight = 1080, quality = 0.82) {
   return new Promise((resolve) => {
-    if (!file || !/^image\/(jpeg|png)$/i.test(file.type)) {
+    if (!isSupportedImageFile(file)) {
       return resolve({ dataBase64: null, size: 0, originalSize: file ? file.size : 0, width: 0, height: 0 });
     }
 
@@ -1199,7 +1408,7 @@ async function handleFileSelect(slideNum, file) {
   state.uploadedSlidesAsin = currentAsin;
   if (!state.uploadedSlides) state.uploadedSlides = {};
   const preview = document.getElementById(`preview${slideNum}`);
-  if (!/^image\/(jpeg|png)$/i.test(file.type) || !/\.(jpe?g|png)$/i.test(file.name)) {
+  if (!isSupportedImageFile(file)) {
     showToast('Choose a JPEG or PNG image.', 'error');
     return;
   }
@@ -1246,6 +1455,11 @@ function initBulkQueue() {
   document.getElementById('stopQueueBtn').addEventListener('click', async () => {
     const button = document.getElementById('stopQueueBtn');
     button.disabled = true;
+    if (state.clientBatchRunning) {
+      state.clientBatchCancelRequested = true;
+      appendLog('Cancellation requested. The current listing will finish before the queue stops.', 'info');
+      return;
+    }
     try {
       const res = await fetch('/api/cancel-batch', { method: 'POST' });
       const result = await res.json();
@@ -1298,7 +1512,182 @@ function initBulkQueue() {
   pollBatchStatus();
 }
 
+async function buildCompressedClientSlidesForAsin(asin, tier) {
+  const cleanAsin = String(asin || '').trim().toUpperCase();
+  const fileMap = state.browserFolder?.asins?.get(cleanAsin);
+  if (!fileMap || fileMap.size === 0) return null;
+
+  const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
+  const maxHeight = 600;
+  const qualities = [0.82, 0.68, 0.54];
+
+  for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
+    const quality = qualities[qIdx];
+    const slides = [];
+    for (let slideNum = 1; slideNum <= 7; slideNum++) {
+      const file = fileMap.get(slideNum);
+      if (!file) {
+        throw new Error(`Slide ${slideNum} is missing for ${cleanAsin} in '${state.browserFolder.rootName}'.`);
+      }
+      const compressed = await compressImageFile(file, maxWidth, maxHeight, quality);
+      if (!compressed.dataBase64) {
+        throw new Error(`Slide ${slideNum} (${file.name}) is not a readable JPEG or PNG image.`);
+      }
+      slides.push({
+        slideIndex: slideNum,
+        name: file.name,
+        size: compressed.size,
+        dataBase64: compressed.dataBase64
+      });
+    }
+
+    const approxPayloadBytes = JSON.stringify(slides).length;
+    if (approxPayloadBytes <= 3.5 * 1024 * 1024 || qIdx === qualities.length - 1) {
+      return slides;
+    }
+  }
+  return null;
+}
+
+async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, premiumType, includeHeadline, activeCreds, baseDir }) {
+  const startButton = document.getElementById('startBulkAllBtn');
+  const stopButton = document.getElementById('stopQueueBtn');
+  const catalogMap = new Map((state.allListings || []).map(item => [String(item.asin || '').toUpperCase(), item]));
+
+  if (state.batchPollInterval) {
+    clearInterval(state.batchPollInterval);
+    state.batchPollInterval = null;
+  }
+
+  state.clientBatchRunning = true;
+  state.clientBatchCancelRequested = false;
+
+  startButton.disabled = true;
+  stopButton.disabled = false;
+  document.getElementById('terminalLog').replaceChildren();
+  document.getElementById('queueProgressBar').style.width = '0%';
+  document.getElementById('queueProgressText').textContent = `0 / ${targetAsins.length} completed (0%)`;
+  document.getElementById('queueEstimatedTime').textContent = 'Estimate available after the first listing';
+  ['qProcessed', 'qSuccess', 'qFailed'].forEach(id => { document.getElementById(id).textContent = '0'; });
+
+  const startTime = Date.now();
+  let processed = 0;
+  let successful = 0;
+  let failed = 0;
+
+  appendLog(`Client-assisted queue started for ${targetAsins.length} listing${targetAsins.length === 1 ? '' : 's'}.`, 'info');
+  if (state.browserFolder?.rootName) {
+    appendLog(`Using browser-scanned folder '${state.browserFolder.rootName}' (${state.browserFolder.readyFolders} ASIN folders ready).`, 'info');
+  }
+
+  try {
+    for (let i = 0; i < targetAsins.length; i++) {
+      if (state.clientBatchCancelRequested) break;
+
+      const asin = targetAsins[i];
+      const listing = catalogMap.get(asin);
+      appendLog(`[${new Date().toLocaleTimeString()}] Processing ${asin} (${listing?.sku || 'SKU unavailable'}).`, 'info');
+
+      try {
+        let clientSlides;
+        if (includeClientSlides && targetAsins.length === 1 && state.uploadedSlidesAsin === asin && Object.keys(state.uploadedSlides).length) {
+          clientSlides = Object.values(state.uploadedSlides).map(slide => ({
+            slideIndex: slide.slideIndex,
+            name: slide.name,
+            size: slide.size,
+            dataBase64: slide.dataBase64
+          }));
+        } else if (state.browserFolder?.asins?.has(asin)) {
+          clientSlides = await buildCompressedClientSlidesForAsin(asin, tier);
+        }
+
+        const payloadObj = {
+          asin,
+          credentials: activeCreds.clientId ? activeCreds : undefined,
+          clientSlides,
+          tier,
+          premiumType,
+          includeHeadline,
+          baseDir,
+          listing: listing ? { asin: listing.asin, sku: listing.sku, title: listing.title, status: listing.status, liveOnAmazon: listing.liveOnAmazon, slideCount: listing.slideCount } : undefined
+        };
+        const payloadStr = JSON.stringify(payloadObj);
+        if (payloadStr.length > 4 * 1024 * 1024) {
+          const mb = (payloadStr.length / (1024 * 1024)).toFixed(1);
+          throw new Error(`The request for ${asin} is ${mb} MB, exceeding the 4 MB serverless limit.`);
+        }
+
+        const res = await fetch('/api/publish-asin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payloadStr
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || data.error || `Request failed (${res.status})`);
+
+        if (Array.isArray(data.logs)) {
+          data.logs.slice(1).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : 'info'));
+        }
+
+        if (data.item && listing) {
+          Object.assign(listing, data.item);
+        }
+        if (data.success) {
+          successful++;
+        } else {
+          failed++;
+          if (!data.logs?.some(l => /failed/i.test(l))) {
+            appendLog(`${asin} failed: ${data.error || 'Unknown publish error'}`, 'error');
+          }
+        }
+      } catch (err) {
+        failed++;
+        if (listing) {
+          listing.status = 'FAILED';
+          listing.lastPublishError = err.message;
+        }
+        appendLog(`${asin} failed: ${err.message}`, 'error');
+      }
+
+      processed++;
+      const percent = targetAsins.length ? Math.round((processed / targetAsins.length) * 100) : 0;
+      document.getElementById('queueProgressBar').style.width = `${percent}%`;
+      document.getElementById('queueProgressText').textContent = `${processed} / ${targetAsins.length} completed (${percent}%)`;
+      document.getElementById('qProcessed').textContent = processed;
+      document.getElementById('qSuccess').textContent = successful;
+      document.getElementById('qFailed').textContent = failed;
+
+      const remaining = Math.max(0, targetAsins.length - processed);
+      if (remaining > 0 && !state.clientBatchCancelRequested) {
+        const avgMs = (Date.now() - startTime) / processed;
+        const estSec = Math.ceil((avgMs * remaining) / 1000);
+        document.getElementById('queueEstimatedTime').textContent = `Estimated time remaining: ${Math.floor(estSec / 60)}m ${estSec % 60}s`;
+      }
+    }
+  } finally {
+    state.clientBatchRunning = false;
+    startButton.disabled = false;
+    stopButton.disabled = true;
+
+    const cancelled = state.clientBatchCancelRequested;
+    state.clientBatchCancelRequested = false;
+
+    document.getElementById('queueProgressText').textContent = `${processed} / ${targetAsins.length} processed · ${successful} succeeded · ${failed} failed`;
+    document.getElementById('queueEstimatedTime').textContent = cancelled ? 'Cancelled' : 'Completed';
+    appendLog(cancelled ? 'Job cancelled.' : 'Job completed.', failed ? 'error' : 'success');
+
+    try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (_) {}
+    paginateAndRenderClientListings();
+  }
+  return true;
+}
+
 async function startBatch(asins = null, includeClientSlides = false) {
+  if (state.clientBatchRunning) {
+    showToast('A publication queue is already running.', 'error');
+    return false;
+  }
+
   switchTab('queue-tab');
   const startButton = document.getElementById('startBulkAllBtn');
   const stopButton = document.getElementById('stopQueueBtn');
@@ -1317,15 +1706,9 @@ async function startBatch(asins = null, includeClientSlides = false) {
     }
   }
 
-  let clientSlides;
-  if (includeClientSlides && asins?.length === 1 && state.uploadedSlidesAsin === String(asins[0]).toUpperCase() && Object.keys(state.uploadedSlides).length) {
-    clientSlides = Object.values(state.uploadedSlides).map(slide => ({
-      slideIndex: slide.slideIndex,
-      name: slide.name,
-      size: slide.size,
-      dataBase64: slide.dataBase64
-    }));
-  }
+  const targetAsins = (asins?.length ? asins : catalog.map(l => l.asin))
+    .map(a => String(a || '').trim().toUpperCase())
+    .filter(Boolean);
 
   const activeCreds = getActiveSpapiCredentials();
   const tier = document.getElementById('queueAplusTier')?.value || 'PREMIUM';
@@ -1336,21 +1719,36 @@ async function startBatch(asins = null, includeClientSlides = false) {
     || localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR)
     || undefined;
 
+  const hasUploadedSingle = includeClientSlides && targetAsins.length === 1 && state.uploadedSlidesAsin === targetAsins[0] && Object.keys(state.uploadedSlides).length > 0;
+  const hasBrowserAssets = Boolean(state.browserFolder?.asins?.size);
+
+  if (state.isVercel && !hasUploadedSingle && !hasBrowserAssets) {
+    const msg = 'On the hosted Vercel deployment, browse and scan your local A+ graphics folder in Settings (or Slide manager) before publishing.';
+    showToast(msg, 'error');
+    appendLog(msg, 'error');
+    return false;
+  }
+
+  if (hasUploadedSingle || hasBrowserAssets || state.isVercel) {
+    return await runClientBulkPublish(targetAsins, {
+      includeClientSlides: hasUploadedSingle,
+      tier,
+      premiumType,
+      includeHeadline,
+      activeCreds,
+      baseDir
+    });
+  }
+
   const payloadObj = {
     asins: asins?.length ? asins : undefined,
     credentials: activeCreds.clientId ? activeCreds : undefined,
-    clientSlides,
     tier,
     premiumType,
     includeHeadline,
     baseDir
   };
   const payloadStr = JSON.stringify(payloadObj);
-  if (payloadStr.length > 4 * 1024 * 1024) {
-    const mb = (payloadStr.length / (1024 * 1024)).toFixed(1);
-    showToast(`The request is ${mb} MB. Reduce the selected slide assets and retry.`, 'error');
-    return false;
-  }
 
   startButton.disabled = true;
   stopButton.disabled = true;
@@ -1386,6 +1784,7 @@ async function startBatch(asins = null, includeClientSlides = false) {
 }
 
 async function pollBatchStatus() {
+  if (state.clientBatchRunning) return;
   try {
     const res = await fetch('/api/batch-status');
     if (!res.ok) throw new Error(`Status request failed (${res.status})`);
@@ -1470,6 +1869,7 @@ async function fetchConfig() {
       regionEl.value = data.awsRegion;
     }
     state.isSandbox = Boolean(data.isSandbox);
+    state.isVercel = Boolean(data.isVercel);
     document.getElementById('cfgSandboxMode').checked = state.isSandbox;
 
     if (data.endpoint && document.getElementById('cfgEndpoint')) {
@@ -1505,6 +1905,14 @@ async function fetchConfig() {
     if (data.graphicsDir && !localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR)) {
       if (document.getElementById('cfgGraphicsDir')) document.getElementById('cfgGraphicsDir').value = data.graphicsDir;
       if (document.getElementById('slideManagerBaseDirInput')) document.getElementById('slideManagerBaseDirInput').value = data.graphicsDir;
+    }
+
+    if (state.isVercel && !state.browserFolder?.rootName) {
+      const assetsBadge = document.getElementById('assetsDirStatusBadge');
+      if (assetsBadge) {
+        assetsBadge.textContent = 'Browse Local Folder';
+        assetsBadge.className = 'pill-badge pill-draft';
+      }
     }
   } catch (err) {
     console.error('Failed to load config:', err);
@@ -1950,7 +2358,28 @@ function initSettings() {
     });
   }
 
-  // Scan & Verify Graphics Directory Button
+  // Browser-side Local Folder Picker in Settings (works on Vercel and localhost)
+  const settingsFolderInput = document.getElementById('settingsFolderInput');
+  if (settingsFolderInput) {
+    settingsFolderInput.addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      const summary = indexBrowserFolderFiles(files);
+      const activeAsin = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase();
+      if (activeAsin && /^B0[A-Z0-9]{8}$/.test(activeAsin) && state.browserFolder.asins.has(activeAsin)) {
+        await loadAsinSlidesFromBrowserFolder(activeAsin);
+      }
+
+      showToast(
+        `Scanned '${summary.rootName}': ${summary.readyFolders} ASIN folders with slides (${summary.completeFolders} full sets).`,
+        summary.readyFolders > 0 ? 'success' : 'info'
+      );
+      e.target.value = '';
+    });
+  }
+
+  // Scan & Verify Graphics Directory Button (Host filesystem scan)
   const scanGraphicsBtn = document.getElementById('scanGraphicsDirBtn');
   if (scanGraphicsBtn) {
     scanGraphicsBtn.addEventListener('click', async () => {
@@ -1962,7 +2391,7 @@ function initSettings() {
         if (callout) {
           callout.style.display = 'block';
           callout.className = 'status-callout error';
-          callout.textContent = 'Please enter a valid directory path to scan.';
+          callout.textContent = 'Please enter a valid directory path to scan, or use "Browse & scan local folder".';
         }
         return;
       }
@@ -2002,14 +2431,39 @@ function initSettings() {
           }
           showToast(`Graphics folder verified: ${data.totalFolders} folders, ${data.readyFolders} ready.`, 'success');
         } else {
-          if (badge) {
-            badge.textContent = data.exists ? 'No Slides' : 'Folder Not Created';
-            badge.className = 'pill-badge pill-draft';
-          }
-          if (callout) {
-            callout.style.display = 'block';
-            callout.className = 'status-callout warning';
-            callout.textContent = data.message || 'Directory could not be verified.';
+          if (data.isVercel || state.isVercel) {
+            state.isVercel = true;
+            if (badge && !state.browserFolder?.rootName) {
+              badge.textContent = 'Browse Local Folder';
+              badge.className = 'pill-badge pill-draft';
+            }
+            if (callout) {
+              callout.style.display = 'block';
+              callout.className = 'status-callout warning';
+              callout.replaceChildren();
+              const msgSpan = document.createElement('span');
+              msgSpan.textContent = `${data.message || `Cannot scan '${dirPath}' on Vercel.`} `;
+              callout.append(msgSpan);
+              if (settingsFolderInput) {
+                const pickBtn = document.createElement('button');
+                pickBtn.type = 'button';
+                pickBtn.className = 'btn btn-primary btn-xs';
+                pickBtn.style.marginLeft = '8px';
+                pickBtn.textContent = 'Browse & scan local folder';
+                pickBtn.addEventListener('click', () => settingsFolderInput.click());
+                callout.append(pickBtn);
+              }
+            }
+          } else {
+            if (badge) {
+              badge.textContent = data.exists ? 'No Slides' : 'Folder Not Created';
+              badge.className = 'pill-badge pill-draft';
+            }
+            if (callout) {
+              callout.style.display = 'block';
+              callout.className = 'status-callout warning';
+              callout.textContent = data.message || 'Directory could not be verified.';
+            }
           }
         }
       } catch (err) {

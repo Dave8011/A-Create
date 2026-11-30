@@ -658,7 +658,7 @@
         <div class="card-header" style="margin-bottom: 12px;">
           <div>
           <h2 class="card-title">A+ graphics folder</h2>
-            <p class="card-desc">Configure the root directory containing your ASIN graphics folders (e.g. <code>A+ Premium/{ASIN}/A+1.jpg</code>).</p>
+            <p class="card-desc">Scan your root graphics directory containing ASIN subfolders (e.g. <code>A+Premium/{ASIN}/A+1.jpg</code>) from the host or directly in your browser.</p>
           </div>
           <span id="assetsDirStatusBadge" class="pill-badge pill-draft">Auto-Detected</span>
         </div>
@@ -666,14 +666,18 @@
         <div class="form-row">
           <div class="form-group flex-1">
             <label class="form-label" for="cfgGraphicsDir">A+ graphics root directory</label>
-            <div style="display: flex; gap: 8px;">
-              <input type="text" id="cfgGraphicsDir" class="form-input" placeholder="Folder on the application host" style="font-family: monospace;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <input type="text" id="cfgGraphicsDir" class="form-input" placeholder="Path on local host, or browse folder in browser" style="font-family: monospace; flex: 1 1 260px;">
+              <label class="btn btn-primary file-picker-button" style="white-space: nowrap;">
+                Browse &amp; scan local folder
+                <input type="file" id="settingsFolderInput" webkitdirectory directory multiple style="display:none;">
+              </label>
               <button type="button" id="scanGraphicsDirBtn" class="btn btn-secondary" style="white-space: nowrap;">
-                Scan and verify folders
+                Scan host path
               </button>
             </div>
             <small class="field-help">
-              Inside this folder, each product has its own subfolder named by <strong>ASIN</strong> containing slides: <code>A+1.jpg</code> to <code>A+7.jpg</code>.
+              Inside this folder, each product has its own subfolder named by <strong>ASIN</strong> containing slides: <code>A+1.jpg</code> to <code>A+7.jpg</code>. Use <strong>Browse &amp; scan local folder</strong> on Vercel or any remote deployment.
             </small>
           </div>
         </div>

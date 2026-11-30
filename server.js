@@ -231,6 +231,7 @@ app.post('/api/clear-listings', (req, res) => {
 app.get('/api/config', (req, res) => {
   const summary = spapi.getConfigSummary();
   summary.graphicsDir = process.env.APLUS_GRAPHICS_DIR || getDefaultGraphicsDir();
+  summary.isVercel = Boolean(process.env.VERCEL);
   res.json(summary);
 });
 
@@ -796,13 +797,15 @@ app.post('/api/scan-assets-dir', (req, res) => {
   const targetPath = path.resolve(requestedPath);
 
   if (!fs.existsSync(targetPath)) {
-    const message = process.env.VERCEL
-      ? `Cannot scan local folder '${targetPath}' from the hosted Vercel deployment. Run the app locally (npm start at http://localhost:3000) to scan folders on your computer.`
+    const isVercel = Boolean(process.env.VERCEL);
+    const message = isVercel
+      ? `Cannot scan local folder '${targetPath}' from the hosted Vercel server. Click "Browse & scan local folder" to select '${path.basename(targetPath) || 'your folder'}' directly from your computer in the browser.`
       : `Folder '${targetPath}' does not exist on your computer yet. You can create it, add your ASIN folders inside, and re-scan anytime.`;
 
     return res.json({
       success: false,
       exists: false,
+      isVercel,
       path: targetPath,
       message
     });
@@ -860,7 +863,190 @@ app.post('/api/scan-assets-dir', (req, res) => {
   }
 });
 
-// 6. Start Bulk Update Processing Job
+function validatePublishOptions(tier, premiumType) {
+  const activeTier = String(tier || 'PREMIUM').toUpperCase();
+  const selectedPremiumType = String(premiumType || 'PREMIUM_FULL_BACKGROUND_IMAGE').toUpperCase();
+  const isSandboxMode = Boolean(spapi.isSandbox);
+
+  if (!['PREMIUM', 'STANDARD'].includes(activeTier)) {
+    return { error: 'Choose Premium or Standard A+ content.' };
+  }
+  if (!isSandboxMode && (!spapi.clientId || !spapi.clientSecret || !spapi.refreshToken)) {
+    return { error: 'Live SP-API credentials are missing. Configure Client ID, Client Secret, and Refresh Token in Settings.' };
+  }
+  if (activeTier === 'PREMIUM' && selectedPremiumType !== 'PREMIUM_FULL_BACKGROUND_IMAGE') {
+    return { error: 'Select the image banner module. Text based modules need authored slide copy, which is not available in this workflow.' };
+  }
+
+  return { activeTier, selectedPremiumType, isSandboxMode };
+}
+
+async function publishSingleListing({
+  item,
+  activeTier,
+  selectedPremiumType,
+  includeHeadline,
+  baseDir,
+  clientSlides,
+  isSandboxMode,
+  logs
+}) {
+  try {
+    const localSlides = getAplusSlideFilesForAsin(item.asin, baseDir);
+    const uploadedByIndex = new Map((Array.isArray(clientSlides) ? clientSlides : []).map(slide => [Number(slide.slideIndex), slide]));
+    const slideAssets = [];
+
+    for (let slideNum = 1; slideNum <= 7; slideNum++) {
+      const uploaded = uploadedByIndex.get(slideNum);
+      const local = localSlides.find(slide => slide.slideIndex === slideNum);
+      let imageBuffer;
+      let contentType;
+      let fileName;
+
+      if (uploaded?.dataBase64) {
+        const match = String(uploaded.dataBase64).match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/i);
+        if (!match) throw new Error(`Slide ${slideNum} upload is not a valid JPEG or PNG image.`);
+        contentType = match[1].toLowerCase();
+        imageBuffer = Buffer.from(match[2], 'base64');
+        fileName = uploaded.name || `Slide ${slideNum}`;
+      } else if (local && fs.existsSync(local.fullPath)) {
+        imageBuffer = fs.readFileSync(local.fullPath);
+        contentType = /\.png$/i.test(local.fileName) ? 'image/png' : 'image/jpeg';
+        fileName = local.fileName;
+      } else {
+        throw new Error(`Slide ${slideNum} is missing for ${item.asin}. Add all seven actual slide images before publishing.`);
+      }
+
+      const isJpeg = imageBuffer.length > 3 && imageBuffer[0] === 0xff && imageBuffer[1] === 0xd8 && imageBuffer[2] === 0xff;
+      const isPng = imageBuffer.length >= 8 && imageBuffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      if (!(contentType === 'image/jpeg' && isJpeg) && !(contentType === 'image/png' && isPng)) {
+        throw new Error(`Slide ${slideNum} is not a readable JPEG or PNG image.`);
+      }
+      if (imageBuffer.length > 2 * 1024 * 1024) {
+        throw new Error(`Slide ${slideNum} exceeds the 2 MB file limit.`);
+      }
+      slideAssets.push({ slideNum, imageBuffer, contentType, fileName });
+    }
+
+    const slides = [];
+    for (const asset of slideAssets) {
+      const dest = await spapi.createUploadDestination(asset.imageBuffer, asset.contentType);
+      if (!dest?.uploadDestinationId) throw new Error(`Could not create the upload destination for slide ${asset.slideNum}.`);
+      slides.push({
+        uploadDestinationId: dest.uploadDestinationId,
+        title: item.title || item.asin,
+        altText: item.title ? `${item.title}, slide ${asset.slideNum}` : `${item.asin}, slide ${asset.slideNum}`
+      });
+      logs.push(`${item.asin}: uploaded ${asset.fileName} (${(asset.imageBuffer.length / 1024).toFixed(0)} KB).`);
+    }
+
+    const docPayload = spapi.build7SlideContentDocument(item.title || item.asin, item.asin, slides, {
+      tier: activeTier,
+      premiumType: selectedPremiumType,
+      includeHeadline: Boolean(includeHeadline),
+      sku: item.sku
+    });
+
+    try {
+      const valRes = await spapi.validateContentDocumentAsinRelations([item.asin], docPayload);
+      if (valRes?.errors?.length) {
+        const warningText = valRes.errors.map(error => error.message || error.code).join('; ');
+        logs.push(`${item.asin}: Amazon preflight returned ${warningText}`);
+      }
+    } catch (error) {
+      logs.push(`${item.asin}: Amazon preflight could not complete: ${error.message}`);
+    }
+
+    const docRes = await spapi.createContentDocument(docPayload);
+    await spapi.postContentDocumentAsinRelations(docRes.contentReferenceKey, [item.asin]);
+    await spapi.postContentDocumentApprovalSubmission(docRes.contentReferenceKey);
+
+    item.status = isSandboxMode ? 'SIMULATED' : 'SUBMITTED';
+    item.templateType = activeTier === 'PREMIUM' ? 'PREMIUM_A_PLUS' : '7_SLIDE_STACK';
+    item.publicationMode = isSandboxMode ? 'SANDBOX' : 'LIVE';
+    item.lastPublishError = null;
+    item.lastUpdated = new Date().toISOString().split('T')[0];
+    item.contentReferenceKey = docRes.contentReferenceKey;
+    logs.push(`${item.asin}: ${isSandboxMode ? 'sandbox simulation completed' : 'submitted for Amazon review'} (${docRes.contentReferenceKey}).`);
+    return { ok: true, contentReferenceKey: docRes.contentReferenceKey };
+  } catch (err) {
+    item.status = 'FAILED';
+    item.lastPublishError = err.message;
+    logs.push(`${item.asin} failed: ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+}
+
+// 6. Publish a single ASIN synchronously (supports browser-selected folders and Vercel serverless requests)
+app.post('/api/publish-asin', async (req, res) => {
+  const {
+    asin,
+    tier = 'PREMIUM',
+    premiumType = 'PREMIUM_FULL_BACKGROUND_IMAGE',
+    includeHeadline = false,
+    baseDir = null,
+    credentials,
+    clientSlides,
+    listing
+  } = req.body || {};
+
+  const cleanAsin = String(asin || '').trim().toUpperCase();
+  if (!/^B0[A-Z0-9]{8}$/.test(cleanAsin)) {
+    return res.status(400).json({ success: false, message: 'Provide a valid ASIN.' });
+  }
+
+  if (credentials && typeof credentials === 'object') {
+    spapi.updateConfig(credentials);
+  }
+
+  const options = validatePublishOptions(tier, premiumType);
+  if (options.error) {
+    return res.status(400).json({ success: false, message: options.error });
+  }
+
+  const serverListings = getListings();
+  let item = serverListings.find(l => l.asin && l.asin.toUpperCase() === cleanAsin);
+  if (!item) {
+    if (process.env.VERCEL && listing && String(listing.asin || '').trim().toUpperCase() === cleanAsin) {
+      item = {
+        id: serverListings.reduce((max, entry) => Math.max(max, Number(entry.id) || 0), 0) + 1,
+        asin: cleanAsin,
+        sku: String(listing.sku || ''),
+        title: String(listing.title || cleanAsin),
+        status: listing.status || 'DRAFT',
+        liveOnAmazon: Boolean(listing.liveOnAmazon),
+        slideCount: Number(listing.slideCount) || 0
+      };
+      serverListings.push(item);
+    } else {
+      return res.status(404).json({ success: false, message: `Add ${cleanAsin} to the catalog before publishing.` });
+    }
+  }
+
+  const logs = [`[${new Date().toLocaleTimeString()}] Processing ${item.asin} (${item.sku || 'SKU unavailable'}).`];
+  const result = await publishSingleListing({
+    item,
+    activeTier: options.activeTier,
+    selectedPremiumType: options.selectedPremiumType,
+    includeHeadline,
+    baseDir,
+    clientSlides,
+    isSandboxMode: options.isSandboxMode,
+    logs
+  });
+
+  saveListings(serverListings);
+
+  res.json({
+    success: result.ok,
+    item,
+    logs,
+    contentReferenceKey: result.contentReferenceKey || null,
+    error: result.error || null
+  });
+});
+
+// 6b. Start Bulk Update Processing Job
 app.post('/api/start-bulk-batch', async (req, res) => {
   if (currentBatchJob?.status === 'RUNNING') {
     return res.status(409).json({ success: false, message: 'A publication queue is already running.' });
@@ -909,18 +1095,11 @@ app.post('/api/start-bulk-batch', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Uploaded slide assets can be applied to one ASIN at a time.' });
   }
 
-  const activeTier = String(tier || 'PREMIUM').toUpperCase();
-  const selectedPremiumType = String(premiumType || 'PREMIUM_FULL_BACKGROUND_IMAGE').toUpperCase();
-  const isSandboxMode = Boolean(spapi.isSandbox);
-  if (!['PREMIUM', 'STANDARD'].includes(activeTier)) {
-    return res.status(400).json({ success: false, message: 'Choose Premium or Standard A+ content.' });
+  const options = validatePublishOptions(tier, premiumType);
+  if (options.error) {
+    return res.status(400).json({ success: false, message: options.error });
   }
-  if (!isSandboxMode && (!spapi.clientId || !spapi.clientSecret || !spapi.refreshToken)) {
-    return res.status(400).json({ success: false, message: 'Live SP-API credentials are missing. Configure Client ID, Client Secret, and Refresh Token in Settings.' });
-  }
-  if (activeTier === 'PREMIUM' && selectedPremiumType !== 'PREMIUM_FULL_BACKGROUND_IMAGE') {
-    return res.status(400).json({ success: false, message: 'Select the image banner module. Text based modules need authored slide copy, which is not available in this workflow.' });
-  }
+  const { activeTier, selectedPremiumType, isSandboxMode } = options;
 
   const jobId = 'job_' + Date.now();
 
@@ -960,90 +1139,18 @@ app.post('/api/start-bulk-batch', async (req, res) => {
         job.currentItem = { asin: item.asin, sku: item.sku };
         job.logs.push(`[${new Date().toLocaleTimeString()}] Processing ${item.asin} (${item.sku || 'SKU unavailable'}).`);
 
-        try {
-          const localSlides = getAplusSlideFilesForAsin(item.asin, baseDir);
-          const uploadedByIndex = new Map((Array.isArray(clientSlides) ? clientSlides : []).map(slide => [Number(slide.slideIndex), slide]));
-          const slideAssets = [];
-
-          for (let slideNum = 1; slideNum <= 7; slideNum++) {
-            const uploaded = uploadedByIndex.get(slideNum);
-            const local = localSlides.find(slide => slide.slideIndex === slideNum);
-            let imageBuffer;
-            let contentType;
-            let fileName;
-
-            if (uploaded?.dataBase64) {
-              const match = String(uploaded.dataBase64).match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/i);
-              if (!match) throw new Error(`Slide ${slideNum} upload is not a valid JPEG or PNG image.`);
-              contentType = match[1].toLowerCase();
-              imageBuffer = Buffer.from(match[2], 'base64');
-              fileName = uploaded.name || `Slide ${slideNum}`;
-            } else if (local && fs.existsSync(local.fullPath)) {
-              imageBuffer = fs.readFileSync(local.fullPath);
-              contentType = /\.png$/i.test(local.fileName) ? 'image/png' : 'image/jpeg';
-              fileName = local.fileName;
-            } else {
-              throw new Error(`Slide ${slideNum} is missing for ${item.asin}. Add all seven actual slide images before publishing.`);
-            }
-
-            const isJpeg = imageBuffer.length > 3 && imageBuffer[0] === 0xff && imageBuffer[1] === 0xd8 && imageBuffer[2] === 0xff;
-            const isPng = imageBuffer.length >= 8 && imageBuffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-            if (!(contentType === 'image/jpeg' && isJpeg) && !(contentType === 'image/png' && isPng)) {
-              throw new Error(`Slide ${slideNum} is not a readable JPEG or PNG image.`);
-            }
-            if (imageBuffer.length > 2 * 1024 * 1024) {
-              throw new Error(`Slide ${slideNum} exceeds the 2 MB file limit.`);
-            }
-            slideAssets.push({ slideNum, imageBuffer, contentType, fileName });
-          }
-
-          const slides = [];
-          for (const asset of slideAssets) {
-            const dest = await spapi.createUploadDestination(asset.imageBuffer, asset.contentType);
-            if (!dest?.uploadDestinationId) throw new Error(`Could not create the upload destination for slide ${asset.slideNum}.`);
-            slides.push({
-              uploadDestinationId: dest.uploadDestinationId,
-              title: item.title || item.asin,
-              altText: item.title ? `${item.title}, slide ${asset.slideNum}` : `${item.asin}, slide ${asset.slideNum}`
-            });
-            job.logs.push(`${item.asin}: uploaded ${asset.fileName} (${(asset.imageBuffer.length / 1024).toFixed(0)} KB).`);
-          }
-
-          const docPayload = spapi.build7SlideContentDocument(item.title || item.asin, item.asin, slides, {
-            tier: activeTier,
-            premiumType: selectedPremiumType,
-            includeHeadline: Boolean(includeHeadline),
-            sku: item.sku
-          });
-
-          try {
-            const valRes = await spapi.validateContentDocumentAsinRelations([item.asin], docPayload);
-            if (valRes?.errors?.length) {
-              const warningText = valRes.errors.map(error => error.message || error.code).join('; ');
-              job.logs.push(`${item.asin}: Amazon preflight returned ${warningText}`);
-            }
-          } catch (error) {
-            job.logs.push(`${item.asin}: Amazon preflight could not complete: ${error.message}`);
-          }
-
-          const docRes = await spapi.createContentDocument(docPayload);
-          await spapi.postContentDocumentAsinRelations(docRes.contentReferenceKey, [item.asin]);
-          await spapi.postContentDocumentApprovalSubmission(docRes.contentReferenceKey);
-
-          item.status = isSandboxMode ? 'SIMULATED' : 'SUBMITTED';
-          item.templateType = activeTier === 'PREMIUM' ? 'PREMIUM_A_PLUS' : '7_SLIDE_STACK';
-          item.publicationMode = isSandboxMode ? 'SANDBOX' : 'LIVE';
-          item.lastPublishError = null;
-          item.lastUpdated = new Date().toISOString().split('T')[0];
-          item.contentReferenceKey = docRes.contentReferenceKey;
-          job.successful++;
-          job.logs.push(`${item.asin}: ${isSandboxMode ? 'sandbox simulation completed' : 'submitted for Amazon review'} (${docRes.contentReferenceKey}).`);
-        } catch (err) {
-          job.failed++;
-          item.status = 'FAILED';
-          item.lastPublishError = err.message;
-          job.logs.push(`${item.asin} failed: ${err.message}`);
-        }
+        const result = await publishSingleListing({
+          item,
+          activeTier,
+          selectedPremiumType,
+          includeHeadline,
+          baseDir,
+          clientSlides,
+          isSandboxMode,
+          logs: job.logs
+        });
+        if (result.ok) job.successful++;
+        else job.failed++;
 
         job.processed++;
         job.currentItem = null;
