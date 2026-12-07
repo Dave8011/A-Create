@@ -36,8 +36,8 @@ rounded:
   md: "12px"
   lg: "16px"
 spacing:
-  sidebar-width: "240px"
-  page-inset: "32px"
+  sidebar-width: "248px"
+  page-inset: "28px"
   section-gap: "18px"
 motion:
   fast: "140ms"
@@ -74,6 +74,7 @@ The workspace pairs a **Royal Black gradient** navigation rail and execution ter
 
 ## Layout and interaction
 
-- Desktop displays a sticky 240px Royal Black left rail, 5 KPI cards, the **Folder Sync & One-Click Push All** studio, and the catalog table.
+- Desktop displays a fixed `248px` Royal Black left rail (`position: fixed` with internal scroll when needed) alongside the `.app-workspace` canvas, keeping navigation and live Ready/Missing counts accessible while scrolling long ASIN lists.
+- The 5 KPI cards remain focused on the **Catalog** tab (`data-active-tab="listings-tab"`), paired with a compact Royal Black → Royal Blue **Folder Sync** hero, Gold & White / Azure Blue action controls, configurable rows-per-page (`25`/`50`/`100`), a floating bottom bulk-action bar when rows are selected, and a scroll-to-top button.
 - Tablet and mobile reflow navigation into a sticky top bar + 4-destination grid, stack controls cleanly at full width (`>= 38–44px` tap targets), and transform catalog rows into labeled responsive cards so every column and action button remains immediately accessible without awkward horizontal hunting.
 - Custom confirmation modals replace browser `confirm()` prompts, and `prefers-reduced-motion: reduce` disables movement and animations cleanly.

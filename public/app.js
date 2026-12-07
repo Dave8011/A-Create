@@ -61,7 +61,7 @@ const STORAGE_KEYS = {
 };
 
 // Floating Toast Notification
-function showToast(message, type = 'info', duration = 4500) {
+function showToast(message, type = 'info', duration = 3200) {
   let container = document.getElementById('toastContainer');
   if (!container) {
     container = document.createElement('div');
@@ -312,10 +312,23 @@ function initNavigation() {
   document.getElementById('openBulkUploadBtn')?.addEventListener('click', () => {
     switchTab('queue-tab');
   });
+
+  const scrollTopBtn = document.getElementById('scrollTopBtn');
+  if (scrollTopBtn) {
+    const syncScrollBtn = () => {
+      scrollTopBtn.classList.toggle('visible', window.scrollY > 360);
+    };
+    window.addEventListener('scroll', syncScrollBtn, { passive: true });
+    scrollTopBtn.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
 }
 
 function switchTab(tabId) {
   state.activeTab = tabId;
+  document.querySelector('.app-workspace')?.setAttribute('data-active-tab', tabId);
+
   const pageCopy = {
     'listings-tab': ['Catalog', 'Sync your A+ folder against your catalog, flag missing ASINs, and publish in one click.'],
     'slides-tab': ['Slide manager', 'Inspect, upload, and validate the seven A+ slides for any ASIN.'],
@@ -337,6 +350,9 @@ function switchTab(tabId) {
   document.querySelectorAll('.tab-content').forEach(c => {
     c.classList.toggle('active', c.id === tabId);
   });
+
+  updateSelectedCounter();
+  window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
 // ==========================================================================
@@ -567,7 +583,7 @@ function recomputeBrowserFolderSync() {
 function updateFolderSyncUi() {
   const sync = state.folderSync;
   const stateBadge = document.getElementById('folderSyncStateBadge');
-  const summaryGrid = document.getElementById('folderSyncSummary');
+  const resultsBox = document.getElementById('folderSyncResults');
   const flaggedBanner = document.getElementById('flaggedWarningBanner');
   const exportBtn = document.getElementById('exportFlaggedBtn');
 
@@ -580,6 +596,11 @@ function updateFolderSyncUi() {
   if (readyCountEl) readyCountEl.textContent = readyCount;
   const queueReadyEl = document.getElementById('queueReadyCount');
   if (queueReadyEl) queueReadyEl.textContent = readyCount;
+
+  const sbReady = document.getElementById('sidebarReadyCount');
+  if (sbReady) sbReady.textContent = sync.synced ? String(readyCount) : '—';
+  const sbMissing = document.getElementById('sidebarMissingCount');
+  if (sbMissing) sbMissing.textContent = sync.synced ? String(missingCount) : '—';
 
   const pillReady = document.getElementById('pillFolderReady');
   const pillMissing = document.getElementById('pillFolderMissing');
@@ -600,9 +621,9 @@ function updateFolderSyncUi() {
   if (!sync.synced) {
     if (stateBadge) {
       stateBadge.textContent = 'No folder synced';
-      stateBadge.className = 'pill-badge pill-draft';
+      stateBadge.className = 'pill-badge pill-hero-status';
     }
-    if (summaryGrid) summaryGrid.hidden = true;
+    if (resultsBox) resultsBox.hidden = true;
     if (flaggedBanner) flaggedBanner.hidden = true;
     if (exportBtn) exportBtn.hidden = true;
     updateSlideAsinContext();
@@ -614,7 +635,7 @@ function updateFolderSyncUi() {
     stateBadge.className = readyCount > 0 ? 'pill-badge pill-approved' : 'pill-badge pill-submitted';
   }
 
-  if (summaryGrid) summaryGrid.hidden = false;
+  if (resultsBox) resultsBox.hidden = false;
   document.getElementById('syncReadyCount').textContent = readyCount;
   document.getElementById('syncIncompleteCount').textContent = incompleteCount;
   document.getElementById('syncMissingCount').textContent = missingCount;
@@ -948,6 +969,8 @@ function updateKpis(metrics) {
 
   const pillAll = document.getElementById('pillAllCount');
   if (pillAll) pillAll.textContent = metrics.total;
+  const navCount = document.getElementById('navCatalogCount');
+  if (navCount) navCount.textContent = metrics.total;
 
   const livePct = metrics.total > 0 ? (((metrics.liveOnAmazon ?? 0) / metrics.total) * 100).toFixed(1) : 0;
   document.getElementById('kpiLivePercent').textContent = `${livePct}% verified live`;
@@ -1367,6 +1390,18 @@ function updateSelectedCounter() {
   if (batchBtn) batchBtn.disabled = count === 0 || state.clientBatchRunning;
   const auditBtn = document.getElementById('auditSelectedBtn');
   if (auditBtn) auditBtn.disabled = count === 0 || state.isSandbox !== false || !state.spApiConfigured;
+
+  const floatingBar = document.getElementById('floatingBulkBar');
+  if (floatingBar) {
+    floatingBar.hidden = count === 0 || state.activeTab !== 'listings-tab';
+    const fCount = document.getElementById('floatingSelectedCount');
+    if (fCount) fCount.textContent = count;
+    const fPush = document.getElementById('floatingPushBtn');
+    if (fPush) fPush.disabled = count === 0 || state.clientBatchRunning;
+    const fAudit = document.getElementById('floatingAuditBtn');
+    if (fAudit) fAudit.disabled = count === 0 || state.isSandbox !== false || !state.spApiConfigured;
+  }
+
   const visible = Array.from(document.querySelectorAll('#listingsTableBody .row-checkbox'));
   const selectedOnPage = visible.filter(checkbox => checkbox.checked).length;
   const selectAll = document.getElementById('selectAllCheckbox');
@@ -1404,7 +1439,28 @@ function initTableEvents() {
     }, 260);
   });
 
-  document.querySelectorAll('.pill-btn').forEach(btn => {
+  document.getElementById('pageSizeSelect')?.addEventListener('change', (e) => {
+    const nextSize = parseInt(e.target.value, 10) || 50;
+    state.limit = nextSize;
+    state.currentPage = 1;
+    state.selectedAsins.clear();
+    paginateAndRenderClientListings();
+    updateSelectedCounter();
+  });
+
+  document.getElementById('floatingPushBtn')?.addEventListener('click', () => {
+    document.getElementById('batchSelectedBtn')?.click();
+  });
+  document.getElementById('floatingAuditBtn')?.addEventListener('click', () => {
+    document.getElementById('auditSelectedBtn')?.click();
+  });
+  document.getElementById('floatingClearSelBtn')?.addEventListener('click', () => {
+    state.selectedAsins.clear();
+    document.querySelectorAll('#listingsTableBody .row-checkbox').forEach(cb => { cb.checked = false; });
+    updateSelectedCounter();
+  });
+
+  document.querySelectorAll('.pill-btn[data-filter]').forEach(btn => {
     btn.addEventListener('click', () => {
       applyStatusFilter(btn.getAttribute('data-filter'));
     });
@@ -1427,6 +1483,7 @@ function initTableEvents() {
       state.selectedAsins.clear();
       paginateAndRenderClientListings();
       updateSelectedCounter();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   });
 
@@ -1436,6 +1493,7 @@ function initTableEvents() {
       state.selectedAsins.clear();
       paginateAndRenderClientListings();
       updateSelectedCounter();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   });
 
@@ -1600,7 +1658,23 @@ function initTableEvents() {
 // ==========================================================================
 // 4. 7-Slide Manager & Dropzones
 // ==========================================================================
+function stepSlideManagerAsin(delta) {
+  const uniqueAsins = Array.from(new Set(
+    (state.allListings || [])
+      .map(l => String(l.asin || '').trim().toUpperCase())
+      .filter(a => ASIN_REGEX.test(a))
+  ));
+  if (!uniqueAsins.length) return;
+  const current = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase() || '';
+  const idx = uniqueAsins.indexOf(current);
+  const nextIdx = idx === -1 ? 0 : (idx + delta + uniqueAsins.length) % uniqueAsins.length;
+  openAsinInSlideManager(uniqueAsins[nextIdx]);
+}
+
 function initSlideManager() {
+  document.getElementById('prevSlideAsinBtn')?.addEventListener('click', () => stepSlideManagerAsin(-1));
+  document.getElementById('nextSlideAsinBtn')?.addEventListener('click', () => stepSlideManagerAsin(1));
+
   const asinInput = document.getElementById('slideManagerAsinInput');
   if (asinInput) {
     state.assetTargetAsin = asinInput.value.trim().toUpperCase() || null;
