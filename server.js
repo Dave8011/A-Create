@@ -354,6 +354,8 @@ app.post('/api/diagnose-permissions', async (req, res) => {
   }
 });
 
+const ASIN_REGEX = /^(?:B[0-9A-Z]{9}|[0-9]{9}[0-9X])$/i;
+
 // Live Amazon Catalog Sync (Pull real A+ documents & ASINs directly from Amazon SP-API)
 app.post('/api/sync-live-amazon', async (req, res) => {
   try {
@@ -364,8 +366,7 @@ app.post('/api/sync-live-amazon', async (req, res) => {
       return res.status(409).json({ success: false, message: 'Live catalog sync is unavailable in Sandbox mode.' });
     }
 
-    const docResults = await spapi.searchContentDocuments();
-    const docList = docResults.contentDocumentMetadataRecordList || [];
+    const docList = await spapi.searchAllContentDocuments();
 
     if (docList.length === 0) {
       return res.json({
@@ -385,7 +386,7 @@ app.post('/api/sync-live-amazon', async (req, res) => {
       const relations = Array.isArray(relationResponse.asinMetadataSet) ? relationResponse.asinMetadataSet : [];
       for (const relation of relations) {
         const asin = String(relation.asin || '').trim().toUpperCase();
-        if (!/^B0[A-Z0-9]{8}$/.test(asin)) continue;
+        if (!ASIN_REGEX.test(asin)) continue;
         relationsFound++;
         const item = syncedByAsin.get(asin) || { asin, liveOnAmazon: false, status: 'UNKNOWN' };
         if (relation.sku) item.sku = relation.sku;
@@ -402,7 +403,7 @@ app.post('/api/sync-live-amazon', async (req, res) => {
     saveListings(syncedItems);
     res.json({
       success: true,
-      message: `Synchronized ${relationsFound} ASIN relation${relationsFound === 1 ? '' : 's'} from the selected marketplace.`,
+      message: `Synchronized ${relationsFound} ASIN relation${relationsFound === 1 ? '' : 's'} across ${docList.length} A+ document${docList.length === 1 ? '' : 's'} from the selected marketplace.`,
       count: relationsFound
     });
   } catch (err) {
@@ -537,7 +538,7 @@ app.post('/api/upload-sku-asin', upload.single('file'), (req, res) => {
       hasHeader = false;
       const val0 = firstRowCols[0] || '';
       const val1 = firstRowCols[1] || '';
-      if (/^B0[A-Z0-9]{8}$/i.test(val0)) {
+      if (ASIN_REGEX.test(val0)) {
         asinColIdx = 0;
         skuColIdx = 1;
       } else {
@@ -559,7 +560,7 @@ app.post('/api/upload-sku-asin', upload.single('file'), (req, res) => {
       let sku = (cols[skuColIdx] || '').trim();
 
       asin = asin.toUpperCase();
-      if (!/^B0[A-Z0-9]{8}$/.test(asin) || !sku) {
+      if (!ASIN_REGEX.test(asin) || !sku) {
         invalidRows.push(i + 1);
         continue;
       }
@@ -641,111 +642,57 @@ function getDefaultGraphicsDir() {
   return roots[0];
 }
 
-// Helper: Discover local A+ banner files (A+1.jpg to A+7.jpg) for a given ASIN
-function getAplusSlideFilesForAsin(asin, customBaseDir = null) {
-  const cleanAsin = String(asin || '').trim();
-  if (!cleanAsin) return [];
-
-  const configuredDir = customBaseDir || process.env.APLUS_GRAPHICS_DIR;
-
-  // Potential root base directories
-  const candidateRoots = [
-    configuredDir,
-    ...getDefaultGraphicsRoots()
-  ].filter(Boolean).map(d => path.resolve(String(d).trim()));
-
-  // Candidate directories MUST specifically point to THIS ASIN's subfolder
-  const asinCandidateDirs = [];
-
-  for (const root of candidateRoots) {
-    // 1. Direct ASIN folder inside root (e.g. /home/dave/A+ Premium/B09LYW9P2F)
-    asinCandidateDirs.push(path.join(root, cleanAsin));
-    asinCandidateDirs.push(path.join(root, cleanAsin.toUpperCase()));
-    asinCandidateDirs.push(path.join(root, cleanAsin.toLowerCase()));
-
-    // 2. If root itself was explicitly chosen as the ASIN folder directly
-    if (path.basename(root).toUpperCase() === cleanAsin.toUpperCase()) {
-      asinCandidateDirs.push(root);
-    }
-  }
-
-  // 3. Fallback to uploads directory
-  asinCandidateDirs.push(path.join(UPLOADS_DIR, cleanAsin));
-
-  // Deduplicate and filter
-  const candidateDirs = Array.from(new Set(asinCandidateDirs.filter(Boolean)));
-
-  let targetDir = null;
-  let targetFiles = [];
-
-  for (const d of candidateDirs) {
-    if (fs.existsSync(d)) {
-      try {
-        const stats = fs.statSync(d);
-        if (stats.isDirectory()) {
-          const files = fs.readdirSync(d);
-          // Check if this directory contains A+ slide files
-          const hasSlide = files.some(f => /^A\+?\s*[1-7]\.(jpe?g|png)$/i.test(f) || /^Slide[-_ ]?[1-7]\.(jpe?g|png)$/i.test(f));
-          if (hasSlide) {
-            targetDir = d;
-            targetFiles = files;
-            break;
-          }
-        }
-      } catch (_) {}
-    }
-  }
-
-  // If still not matched, check if any candidate exists as directory
-  if (!targetDir) {
-    for (const d of candidateDirs) {
-      if (fs.existsSync(d)) {
-        try {
-          if (fs.statSync(d).isDirectory()) {
-            targetDir = d;
-            targetFiles = fs.readdirSync(d);
-            break;
-          }
-        } catch (_) {}
+function getSlideMatchPriority(fileName) {
+  for (let slideNum = 1; slideNum <= 7; slideNum++) {
+    const patterns = [
+      new RegExp('^A\\s*\\+\\s*0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^A[-_]?0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^Slide[-_ ]?0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^(?:Banner|Img|Image|Module|PT)[-_ ]?0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^0?' + slideNum + '[-_ ].*\\.(jpe?g|png)$', 'i'),
+      new RegExp('^0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^.*[-_ ]0?' + slideNum + '\\.(jpe?g|png)$', 'i')
+    ];
+    for (let priority = 0; priority < patterns.length; priority++) {
+      if (patterns[priority].test(fileName)) {
+        return { slideNum, priority };
       }
     }
   }
+  return null;
+}
 
-  if (!targetDir || targetFiles.length === 0) return [];
-
+function extractSlidesFromDir(targetDir) {
   try {
-    const slides = [];
+    const files = fs.readdirSync(targetDir);
+    if (!files || files.length === 0) return [];
+    const bestBySlide = new Map();
 
-    for (let i = 1; i <= 7; i++) {
-      // Matches: A+1.jpg, A+ 1.jpg, A + 1.jpg, A1.jpg, Slide1.jpg, 01.jpg, 1.jpg
-      const patterns = [
-        new RegExp('^A\\+?\\s*' + i + '\\.(jpe?g|png)$', 'i'),
-        new RegExp('^A\\s*\\+\\s*' + i + '\\.(jpe?g|png)$', 'i'),
-        new RegExp('^A[-_]?' + i + '\\.(jpe?g|png)$', 'i'),
-        new RegExp('^Slide[-_ ]?' + i + '\\.(jpe?g|png)$', 'i'),
-        new RegExp('^0?' + i + '[-_ ].*\\.(jpe?g|png)$', 'i'),
-        new RegExp('^0?' + i + '\\.(jpe?g|png)$', 'i')
-      ];
-
-      let matchedFile = null;
-      for (const pat of patterns) {
-        matchedFile = targetFiles.find(f => pat.test(f));
-        if (matchedFile) break;
-      }
-
-      if (matchedFile) {
-        const fullPath = path.join(targetDir, matchedFile);
-        const stats = fs.statSync(fullPath);
-        slides.push({
-          slideIndex: i,
-          fileName: matchedFile,
-          fullPath,
-          size: stats.size,
-          dir: targetDir
-        });
+    for (const fileName of files) {
+      if (!/\.(jpe?g|png)$/i.test(fileName)) continue;
+      const match = getSlideMatchPriority(fileName);
+      if (!match) continue;
+      const existing = bestBySlide.get(match.slideNum);
+      if (!existing || match.priority < existing.priority) {
+        bestBySlide.set(match.slideNum, { fileName, priority: match.priority });
       }
     }
 
+    const slides = [];
+    for (let i = 1; i <= 7; i++) {
+      const chosen = bestBySlide.get(i);
+      if (!chosen) continue;
+      const fullPath = path.join(targetDir, chosen.fileName);
+      const stats = fs.statSync(fullPath);
+      if (!stats.isFile()) continue;
+      slides.push({
+        slideIndex: i,
+        fileName: chosen.fileName,
+        fullPath,
+        size: stats.size,
+        dir: targetDir
+      });
+    }
     return slides;
   } catch (err) {
     console.warn(`Could not read A+ directory ${targetDir}:`, err.message);
@@ -753,11 +700,113 @@ function getAplusSlideFilesForAsin(asin, customBaseDir = null) {
   }
 }
 
+function scanDirectoryForAsins(rootPath, maxDepth = 2) {
+  const asinMap = new Map();
+  let totalFolders = 0;
+
+  function walk(dir, depth) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      totalFolders++;
+      const subPath = path.join(dir, entry.name);
+      const upperName = entry.name.trim().toUpperCase();
+
+      if (ASIN_REGEX.test(upperName)) {
+        const slides = extractSlidesFromDir(subPath);
+        const existing = asinMap.get(upperName);
+        if (!existing || slides.length > existing.slides.length) {
+          const presentSet = new Set(slides.map(s => s.slideIndex));
+          const missingSlides = [];
+          for (let i = 1; i <= 7; i++) {
+            if (!presentSet.has(i)) missingSlides.push(i);
+          }
+          asinMap.set(upperName, {
+            asin: upperName,
+            dir: subPath,
+            slides,
+            slideCount: slides.length,
+            missingSlides
+          });
+        }
+        continue;
+      }
+
+      if (depth < maxDepth) {
+        walk(subPath, depth + 1);
+      }
+    }
+  }
+
+  walk(rootPath, 0);
+  return { totalFolders, asinMap };
+}
+
+// Helper: Discover local A+ banner files (A+1.jpg to A+7.jpg) for a given ASIN
+function getAplusSlideFilesForAsin(asin, customBaseDir = null) {
+  const cleanAsin = String(asin || '').trim();
+  if (!cleanAsin || !ASIN_REGEX.test(cleanAsin)) return [];
+
+  const explicitDir = customBaseDir ? String(customBaseDir).trim() : '';
+  const configuredDir = explicitDir || process.env.APLUS_GRAPHICS_DIR;
+
+  const candidateRoots = (explicitDir
+    ? [explicitDir]
+    : [configuredDir, ...getDefaultGraphicsRoots()]
+  ).filter(Boolean).map(d => path.resolve(String(d).trim()));
+
+  const asinCandidateDirs = [];
+  for (const root of candidateRoots) {
+    asinCandidateDirs.push(path.join(root, cleanAsin));
+    asinCandidateDirs.push(path.join(root, cleanAsin.toUpperCase()));
+    asinCandidateDirs.push(path.join(root, cleanAsin.toLowerCase()));
+    if (path.basename(root).toUpperCase() === cleanAsin.toUpperCase()) {
+      asinCandidateDirs.push(root);
+    }
+  }
+  asinCandidateDirs.push(path.join(UPLOADS_DIR, cleanAsin));
+
+  const candidateDirs = Array.from(new Set(asinCandidateDirs.filter(Boolean)));
+
+  for (const d of candidateDirs) {
+    try {
+      if (fs.existsSync(d) && fs.statSync(d).isDirectory()) {
+        const slides = extractSlidesFromDir(d);
+        if (slides.length > 0) return slides;
+      }
+    } catch (_) {}
+  }
+
+  // Fallback: check one nested category directory level under candidate roots
+  for (const root of candidateRoots) {
+    try {
+      if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) continue;
+      const children = fs.readdirSync(root, { withFileTypes: true });
+      for (const child of children) {
+        if (!child.isDirectory() || child.name.startsWith('.')) continue;
+        const nested = path.join(root, child.name, cleanAsin.toUpperCase());
+        if (fs.existsSync(nested) && fs.statSync(nested).isDirectory()) {
+          const slides = extractSlidesFromDir(nested);
+          if (slides.length > 0) return slides;
+        }
+      }
+    } catch (_) {}
+  }
+
+  return [];
+}
+
 // Route: Get metadata and URLs of local A+ slides for an ASIN
 app.get('/api/asin-slides/:asin', (req, res) => {
   const { asin } = req.params;
   const { baseDir } = req.query;
-  if (!/^B0[A-Z0-9]{8}$/i.test(asin)) return res.status(400).json({ success: false, message: 'Provide a valid ASIN.' });
+  if (!ASIN_REGEX.test(String(asin || '').trim())) return res.status(400).json({ success: false, message: 'Provide a valid ASIN.' });
   const slides = getAplusSlideFilesForAsin(asin, baseDir);
 
   res.json({
@@ -778,7 +827,7 @@ app.get('/api/asin-slides/:asin', (req, res) => {
 app.get('/api/asin-slide-image/:asin/:slideNum', (req, res) => {
   const { asin, slideNum } = req.params;
   const { baseDir } = req.query;
-  if (!/^B0[A-Z0-9]{8}$/i.test(asin) || !/^[1-7]$/.test(slideNum)) {
+  if (!ASIN_REGEX.test(String(asin || '').trim()) || !/^[1-7]$/.test(slideNum)) {
     return res.status(400).send('Provide a valid ASIN and slide number.');
   }
   const slides = getAplusSlideFilesForAsin(asin, baseDir);
@@ -788,6 +837,21 @@ app.get('/api/asin-slide-image/:asin/:slideNum', (req, res) => {
   }
   res.status(404).send('A+ slide image not found');
 });
+
+function persistGraphicsDirEnv(targetPath) {
+  try {
+    const envPath = path.join(__dirname, '.env');
+    let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
+    const regex = new RegExp(`^APLUS_GRAPHICS_DIR=.*$`, 'm');
+    if (regex.test(envContent)) {
+      envContent = envContent.replace(regex, `APLUS_GRAPHICS_DIR="${targetPath}"`);
+    } else {
+      envContent += `\nAPLUS_GRAPHICS_DIR="${targetPath}"`;
+    }
+    fs.writeFileSync(envPath, envContent.trim() + '\n', { mode: 0o600 });
+    process.env.APLUS_GRAPHICS_DIR = targetPath;
+  } catch (_) {}
+}
 
 // Route: Scan & Verify A+ Graphics Root Directory
 app.post('/api/scan-assets-dir', (req, res) => {
@@ -799,8 +863,8 @@ app.post('/api/scan-assets-dir', (req, res) => {
   if (!fs.existsSync(targetPath)) {
     const isVercel = Boolean(process.env.VERCEL);
     const message = isVercel
-      ? `Cannot scan local folder '${targetPath}' from the hosted Vercel server. Click "Browse & scan local folder" to select '${path.basename(targetPath) || 'your folder'}' directly from your computer in the browser.`
-      : `Folder '${targetPath}' does not exist on your computer yet. You can create it, add your ASIN folders inside, and re-scan anytime.`;
+      ? `Cannot scan local folder '${targetPath}' from the hosted Vercel server. Click "Select A+ Folder" to choose '${path.basename(targetPath) || 'your folder'}' directly from your computer in the browser.`
+      : `Folder '${targetPath}' does not exist on your computer yet. Choose your folder using "Select A+ Folder" or check the path.`;
 
     return res.json({
       success: false,
@@ -822,45 +886,180 @@ app.post('/api/scan-assets-dir', (req, res) => {
       });
     }
 
-    const entries = fs.readdirSync(targetPath, { withFileTypes: true });
-    const subdirs = entries.filter(e => e.isDirectory()).map(e => e.name);
-
-    // Save to .env as APLUS_GRAPHICS_DIR
-    try {
-      const envPath = path.join(__dirname, '.env');
-      let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
-      const regex = new RegExp(`^APLUS_GRAPHICS_DIR=.*$`, 'm');
-      if (regex.test(envContent)) {
-        envContent = envContent.replace(regex, `APLUS_GRAPHICS_DIR="${targetPath}"`);
-      } else {
-        envContent += `\nAPLUS_GRAPHICS_DIR="${targetPath}"`;
-      }
-      fs.writeFileSync(envPath, envContent.trim() + '\n', { mode: 0o600 });
-      process.env.APLUS_GRAPHICS_DIR = targetPath;
-    } catch (_) {}
-
+    persistGraphicsDirEnv(targetPath);
+    const { totalFolders, asinMap } = scanDirectoryForAsins(targetPath);
     let readyCount = 0;
-
-    for (const sub of subdirs) {
-      const subPath = path.join(targetPath, sub);
-      try {
-        const subFiles = fs.readdirSync(subPath);
-        const slides = subFiles.filter(f => /^A\+?\s*[1-7]\.(jpe?g|png)$/i.test(f) || /^Slide[-_ ]?[1-7]\.(jpe?g|png)$/i.test(f));
-        if (slides.length > 0) readyCount++;
-      } catch (_) {}
+    let completeCount = 0;
+    for (const info of asinMap.values()) {
+      if (info.slideCount > 0) readyCount++;
+      if (info.slideCount === 7) completeCount++;
     }
 
     res.json({
       success: true,
       exists: true,
       path: targetPath,
-      totalFolders: subdirs.length,
+      totalFolders,
       readyFolders: readyCount,
-      message: `Verified: '${targetPath}' contains ${subdirs.length} folders (${readyCount} with slide images).`
+      completeFolders: completeCount,
+      message: `Verified: '${targetPath}' contains ${asinMap.size} ASIN folders (${completeCount} with all 7 slides, ${readyCount} with at least 1 slide).`
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// Route: Sync & Check Host Graphics Folder Against Loaded Catalog
+app.post('/api/check-folder-status', (req, res) => {
+  const { dirPath } = req.body || {};
+  const requestedPath = String(dirPath || process.env.APLUS_GRAPHICS_DIR || '').trim();
+  const isVercel = Boolean(process.env.VERCEL);
+
+  if (!requestedPath) {
+    return res.status(400).json({
+      success: false,
+      isVercel,
+      message: 'Select a local folder with "Select A+ Folder" or enter a host directory path first.'
+    });
+  }
+
+  const targetPath = path.resolve(requestedPath);
+  if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
+    return res.json({
+      success: false,
+      exists: false,
+      isVercel,
+      path: targetPath,
+      message: isVercel
+        ? `Hosted server cannot read '${targetPath}'. Click "Select A+ Folder" to scan the folder directly from your computer.`
+        : `Folder '${targetPath}' was not found on this machine. Use "Select A+ Folder" to browse directly from your computer.`
+    });
+  }
+
+  try {
+    persistGraphicsDirEnv(targetPath);
+    const { totalFolders, asinMap } = scanDirectoryForAsins(targetPath);
+    const listings = getListings();
+    const catalogAsinSet = new Set();
+
+    const readyAsins = [];
+    const incompleteAsins = [];
+    const missingInFolderAsins = [];
+    const byAsin = {};
+    const seenInSummary = new Set();
+
+    for (const item of listings) {
+      const asin = String(item.asin || '').trim().toUpperCase();
+      if (!asin) continue;
+      catalogAsinSet.add(asin);
+
+      const folderInfo = asinMap.get(asin);
+      if (!folderInfo || folderInfo.slideCount === 0) {
+        byAsin[asin] = { status: 'MISSING', slideCount: 0, missingSlides: [1, 2, 3, 4, 5, 6, 7] };
+        if (!seenInSummary.has(asin)) {
+          seenInSummary.add(asin);
+          missingInFolderAsins.push({ asin, sku: item.sku || '', title: item.title || '' });
+        }
+      } else if (folderInfo.slideCount === 7) {
+        byAsin[asin] = { status: 'READY', slideCount: 7, missingSlides: [] };
+        if (!seenInSummary.has(asin)) {
+          seenInSummary.add(asin);
+          readyAsins.push(asin);
+        }
+      } else {
+        byAsin[asin] = { status: 'INCOMPLETE', slideCount: folderInfo.slideCount, missingSlides: folderInfo.missingSlides };
+        if (!seenInSummary.has(asin)) {
+          seenInSummary.add(asin);
+          incompleteAsins.push({
+            asin,
+            sku: item.sku || '',
+            title: item.title || '',
+            slideCount: folderInfo.slideCount,
+            missingSlides: folderInfo.missingSlides
+          });
+        }
+      }
+    }
+
+    const extraFolderAsins = [];
+    for (const [asin, info] of asinMap.entries()) {
+      if (!catalogAsinSet.has(asin) && info.slideCount > 0) {
+        extraFolderAsins.push({
+          asin,
+          slideCount: info.slideCount,
+          missingSlides: info.missingSlides
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      exists: true,
+      path: targetPath,
+      rootName: path.basename(targetPath),
+      totalFolders,
+      folderAsinCount: asinMap.size,
+      readyCount: readyAsins.length,
+      incompleteCount: incompleteAsins.length,
+      missingCount: missingInFolderAsins.length,
+      extraCount: extraFolderAsins.length,
+      readyAsins,
+      incompleteAsins,
+      missingInFolderAsins,
+      extraFolderAsins,
+      byAsin,
+      checkedAt: new Date().toISOString()
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Route: Import extra ASIN folders discovered in local folder into the dashboard catalog
+app.post('/api/import-folder-asins', (req, res) => {
+  const { items } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ success: false, message: 'Provide ASIN entries to add to the catalog.' });
+  }
+
+  const listings = getListings();
+  const existingSet = new Set(listings.map(l => String(l.asin || '').trim().toUpperCase()));
+  let nextId = listings.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0);
+  const added = [];
+
+  for (const entry of items) {
+    const asin = String(entry?.asin || entry || '').trim().toUpperCase();
+    if (!ASIN_REGEX.test(asin) || existingSet.has(asin)) continue;
+    existingSet.add(asin);
+    nextId++;
+    const newItem = {
+      id: nextId,
+      asin,
+      sku: String(entry?.sku || asin),
+      title: String(entry?.title || `Folder ASIN ${asin}`),
+      category: 'Folder Import',
+      templateType: '7_SLIDE_STACK',
+      slideCount: Number(entry?.slideCount) || 7,
+      status: 'DRAFT',
+      liveOnAmazon: false,
+      moderationErrors: [],
+      moderationWarnings: [],
+      images: [],
+      contentReferenceKey: null,
+      lastUpdated: new Date().toISOString().split('T')[0],
+      auditTimestamp: null
+    };
+    listings.push(newItem);
+    added.push(newItem);
+  }
+
+  saveListings(listings);
+  res.json({
+    success: true,
+    addedCount: added.length,
+    message: `Added ${added.length} ASIN${added.length === 1 ? '' : 's'} from folder to dashboard catalog.`,
+    items: added
+  });
 });
 
 function validatePublishOptions(tier, premiumType) {
@@ -879,6 +1078,19 @@ function validatePublishOptions(tier, premiumType) {
   }
 
   return { activeTier, selectedPremiumType, isSandboxMode };
+}
+
+function syncUpdatedAsinFields(serverListings, cleanAsin, sourceItem) {
+  for (const entry of serverListings) {
+    if (String(entry.asin || '').trim().toUpperCase() !== cleanAsin) continue;
+    if (entry === sourceItem) continue;
+    entry.status = sourceItem.status;
+    entry.templateType = sourceItem.templateType;
+    entry.publicationMode = sourceItem.publicationMode;
+    entry.lastPublishError = sourceItem.lastPublishError;
+    entry.lastUpdated = sourceItem.lastUpdated;
+    entry.contentReferenceKey = sourceItem.contentReferenceKey;
+  }
 }
 
 async function publishSingleListing({
@@ -991,7 +1203,7 @@ app.post('/api/publish-asin', async (req, res) => {
   } = req.body || {};
 
   const cleanAsin = String(asin || '').trim().toUpperCase();
-  if (!/^B0[A-Z0-9]{8}$/.test(cleanAsin)) {
+  if (!ASIN_REGEX.test(cleanAsin)) {
     return res.status(400).json({ success: false, message: 'Provide a valid ASIN.' });
   }
 
@@ -1007,7 +1219,7 @@ app.post('/api/publish-asin', async (req, res) => {
   const serverListings = getListings();
   let item = serverListings.find(l => l.asin && l.asin.toUpperCase() === cleanAsin);
   if (!item) {
-    if (process.env.VERCEL && listing && String(listing.asin || '').trim().toUpperCase() === cleanAsin) {
+    if (listing && String(listing.asin || '').trim().toUpperCase() === cleanAsin) {
       item = {
         id: serverListings.reduce((max, entry) => Math.max(max, Number(entry.id) || 0), 0) + 1,
         asin: cleanAsin,
@@ -1035,6 +1247,7 @@ app.post('/api/publish-asin', async (req, res) => {
     logs
   });
 
+  syncUpdatedAsinFields(serverListings, cleanAsin, item);
   saveListings(serverListings);
 
   res.json({
@@ -1058,6 +1271,7 @@ app.post('/api/start-bulk-batch', async (req, res) => {
     premiumType = 'PREMIUM_FULL_BACKGROUND_IMAGE',
     includeHeadline = false,
     baseDir = null,
+    skipMissingFolders = false,
     credentials, 
     clientSlides 
   } = req.body;
@@ -1072,23 +1286,57 @@ app.post('/api/start-bulk-batch', async (req, res) => {
     return res.status(400).json({ success: false, message: 'ASINs must be provided as a list.' });
   }
 
-  let targetItems;
+  let candidateItems;
   if (asins && Array.isArray(asins) && asins.length > 0) {
-    const asinSet = new Set(asins.map(a => String(a).trim().toUpperCase()).filter(Boolean));
-    if (asinSet.size !== asins.length || [...asinSet].some(asin => !/^B0[A-Z0-9]{8}$/.test(asin))) {
-      return res.status(400).json({ success: false, message: 'Provide valid, unique ASINs from the catalog.' });
+    // Deduplicate ASINs cleanly (handles multiple SKUs mapped to the same ASIN)
+    const uniqueAsins = Array.from(new Set(asins.map(a => String(a).trim().toUpperCase()).filter(Boolean)));
+    const invalidExplicit = uniqueAsins.filter(asin => !ASIN_REGEX.test(asin));
+    if (invalidExplicit.length) {
+      return res.status(400).json({ success: false, message: `Invalid ASIN format: ${invalidExplicit.slice(0, 5).join(', ')}` });
     }
-    targetItems = serverListings.filter(l => l.asin && asinSet.has(l.asin.toUpperCase()));
-    const missingAsins = [...asinSet].filter(asin => !targetItems.some(item => item.asin.toUpperCase() === asin));
+    const listingByAsin = new Map();
+    for (const l of serverListings) {
+      const a = String(l.asin || '').trim().toUpperCase();
+      if (a && !listingByAsin.has(a)) listingByAsin.set(a, l);
+    }
+    candidateItems = uniqueAsins.map(a => listingByAsin.get(a)).filter(Boolean);
+    const missingAsins = uniqueAsins.filter(asin => !listingByAsin.has(asin));
     if (missingAsins.length) {
       return res.status(404).json({ success: false, message: `Add these ASINs to the catalog before publishing: ${missingAsins.join(', ')}` });
     }
   } else {
-    targetItems = serverListings;
+    // Deduplicate catalog by ASIN so each ASIN is published once and synced across duplicate SKU rows
+    const seen = new Set();
+    candidateItems = [];
+    for (const l of serverListings) {
+      const a = String(l.asin || '').trim().toUpperCase();
+      if (!a || !ASIN_REGEX.test(a) || seen.has(a)) continue;
+      seen.add(a);
+      candidateItems.push(l);
+    }
+  }
+
+  let skippedMissingCount = 0;
+  let targetItems = candidateItems;
+  if (skipMissingFolders && !clientSlides) {
+    targetItems = [];
+    for (const item of candidateItems) {
+      const slides = getAplusSlideFilesForAsin(item.asin, baseDir);
+      if (slides.length === 7) {
+        targetItems.push(item);
+      } else {
+        skippedMissingCount++;
+      }
+    }
   }
 
   if (!targetItems.length) {
-    return res.status(400).json({ success: false, message: 'No catalog listings are available to publish.' });
+    return res.status(400).json({
+      success: false,
+      message: skippedMissingCount > 0
+        ? `None of the ${candidateItems.length} catalog ASINs had a complete 7-slide folder in the selected directory.`
+        : 'No catalog listings are available to publish.'
+    });
   }
 
   if (clientSlides && targetItems.length !== 1) {
@@ -1102,6 +1350,15 @@ app.post('/api/start-bulk-batch', async (req, res) => {
   const { activeTier, selectedPremiumType, isSandboxMode } = options;
 
   const jobId = 'job_' + Date.now();
+  const initialLogs = [
+    `[${new Date().toLocaleTimeString()}] Queue started for ${targetItems.length} unique ASIN${targetItems.length === 1 ? '' : 's'}.`,
+    isSandboxMode
+      ? `[${new Date().toLocaleTimeString()}] Sandbox simulation. No Amazon listing will be changed.`
+      : `[${new Date().toLocaleTimeString()}] Live SP-API submission enabled for marketplace ${spapi.marketplaceId}.`
+  ];
+  if (skippedMissingCount > 0) {
+    initialLogs.push(`[${new Date().toLocaleTimeString()}] Skipped ${skippedMissingCount} flagged ASIN(s) missing complete 7-slide folders.`);
+  }
 
   const job = {
     jobId,
@@ -1112,12 +1369,9 @@ app.post('/api/start-bulk-batch', async (req, res) => {
     processed: 0,
     successful: 0,
     failed: 0,
-    logs: [
-      `[${new Date().toLocaleTimeString()}] Queue started for ${targetItems.length} listing(s).`,
-      isSandboxMode 
-        ? `[${new Date().toLocaleTimeString()}] Sandbox simulation. No Amazon listing will be changed.`
-        : `[${new Date().toLocaleTimeString()}] Live SP-API submission enabled for marketplace ${spapi.marketplaceId}.`
-    ],
+    skippedMissing: skippedMissingCount,
+    logOffset: 0,
+    logs: initialLogs,
     currentItem: null
   };
   currentBatchJob = job;
@@ -1126,7 +1380,8 @@ app.post('/api/start-bulk-batch', async (req, res) => {
     success: true,
     jobId,
     totalQueued: targetItems.length,
-    message: `Publication queued for ${targetItems.length} listing${targetItems.length === 1 ? '' : 's'}.`
+    skippedMissing: skippedMissingCount,
+    message: `Publication queued for ${targetItems.length} ASIN${targetItems.length === 1 ? '' : 's'}${skippedMissingCount ? ` (${skippedMissingCount} flagged missing skipped)` : ''}.`
   });
 
   // Run queue processing asynchronously
@@ -1136,8 +1391,9 @@ app.post('/api/start-bulk-batch', async (req, res) => {
         if (job.cancelRequested) break;
 
         const item = targetItems[i];
-        job.currentItem = { asin: item.asin, sku: item.sku };
-        job.logs.push(`[${new Date().toLocaleTimeString()}] Processing ${item.asin} (${item.sku || 'SKU unavailable'}).`);
+        const cleanAsin = String(item.asin || '').trim().toUpperCase();
+        job.currentItem = { asin: cleanAsin, sku: item.sku };
+        job.logs.push(`[${new Date().toLocaleTimeString()}] Processing ${cleanAsin} (${item.sku || 'SKU unavailable'}).`);
 
         const result = await publishSingleListing({
           item,
@@ -1149,17 +1405,22 @@ app.post('/api/start-bulk-batch', async (req, res) => {
           isSandboxMode,
           logs: job.logs
         });
+        syncUpdatedAsinFields(serverListings, cleanAsin, item);
+
         if (result.ok) job.successful++;
         else job.failed++;
 
         job.processed++;
         job.currentItem = null;
 
-        if (job.logs.length > 100) {
-          job.logs = job.logs.slice(-100);
+        if (job.logs.length > 250) {
+          const trimCount = job.logs.length - 200;
+          job.logs = job.logs.slice(trimCount);
+          job.logOffset += trimCount;
         }
 
-        await new Promise(resolve => setTimeout(resolve, 125));
+        // Polite spacing between ASINs to respect SP-API burst limits
+        await new Promise(resolve => setTimeout(resolve, 250));
       }
     } catch (err) {
       job.logs.push(`Queue stopped unexpectedly: ${err.message}`);
@@ -1175,7 +1436,7 @@ app.post('/api/start-bulk-batch', async (req, res) => {
 // 7. Get Batch Job Status
 app.get('/api/batch-status', (req, res) => {
   if (!currentBatchJob) {
-    return res.json({ status: 'IDLE', total: 0, processed: 0 });
+    return res.json({ status: 'IDLE', total: 0, processed: 0, logOffset: 0, logs: [] });
   }
   res.json(currentBatchJob);
 });
@@ -1192,7 +1453,7 @@ app.post('/api/cancel-batch', (req, res) => {
 // 8. Live Status Check / Audit for a specific ASIN
 app.post('/api/audit-asin', async (req, res) => {
   const { asin, credentials } = req.body;
-  if (typeof asin !== 'string' || !/^B0[A-Z0-9]{8}$/i.test(asin.trim())) {
+  if (typeof asin !== 'string' || !ASIN_REGEX.test(asin.trim())) {
     return res.status(400).json({ success: false, error: 'Provide a valid ASIN.' });
   }
 
@@ -1206,21 +1467,25 @@ app.post('/api/audit-asin', async (req, res) => {
 
   const listings = getListings();
   const cleanAsin = asin.trim().toUpperCase();
-  const item = listings.find(l => (l.asin || '').toUpperCase() === cleanAsin);
+  const matchingItems = listings.filter(l => (l.asin || '').toUpperCase() === cleanAsin);
+  const item = matchingItems[0];
 
   try {
     const publishRecords = await spapi.searchContentPublishRecords(cleanAsin);
 
     const isLive = Boolean(publishRecords.publishRecordList && publishRecords.publishRecordList.length > 0);
+    const auditTs = new Date().toISOString();
 
-    if (item) {
-      item.liveOnAmazon = isLive;
-      if (isLive) {
-        item.status = 'APPROVED';
-        item.publicationMode = 'LIVE';
-        item.moderationErrors = [];
+    if (matchingItems.length) {
+      for (const entry of matchingItems) {
+        entry.liveOnAmazon = isLive;
+        if (isLive) {
+          entry.status = 'APPROVED';
+          entry.publicationMode = 'LIVE';
+          entry.moderationErrors = [];
+        }
+        entry.auditTimestamp = auditTs;
       }
-      item.auditTimestamp = new Date().toISOString();
       saveListings(listings);
     }
 
@@ -1234,7 +1499,7 @@ app.post('/api/audit-asin', async (req, res) => {
       marketplace: spapi.marketplaceId || 'A21TJRUUN4KGV',
       amazonUrl: amazonDomain ? `https://www.${amazonDomain}/dp/${cleanAsin}` : null,
       publishRecords: publishRecords.publishRecordList || [],
-      auditTimestamp: new Date().toISOString()
+      auditTimestamp: auditTs
     });
   } catch (err) {
     console.warn(`[Audit] Could not query Amazon SP-API for ${cleanAsin}: ${err.message}`);

@@ -407,6 +407,49 @@ class SpApiClient {
     };
   }
 
+  async sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Execute an SP-API or S3 HTTP request with exponential backoff on 429 rate limits and transient 5xx/network errors.
+   */
+  async retryRequest(fn, { maxRetries = 4, baseDelayMs = 800, label = 'SP-API request' } = {}) {
+    let lastError;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastError = err;
+        const status = err?.response?.status;
+        const errCode = err?.code || '';
+        const errMsg = String(err?.message || '');
+        const isRateLimit = status === 429 || /QuotaExceeded|TooManyRequests/i.test(JSON.stringify(err?.response?.data || errMsg));
+        const isTransientHttp = [500, 502, 503, 504].includes(status);
+        const isTransientNet = ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'EPIPE'].includes(errCode) || /timeout|socket hang up/i.test(errMsg);
+
+        if (attempt >= maxRetries || (!isRateLimit && !isTransientHttp && !isTransientNet)) {
+          throw err;
+        }
+
+        const retryAfterHeader = Number(err?.response?.headers?.['retry-after'] || 0);
+        const jitter = Math.floor(Math.random() * 350);
+        const delayMs = retryAfterHeader > 0
+          ? retryAfterHeader * 1000 + jitter
+          : Math.min(12000, baseDelayMs * Math.pow(2, attempt)) + jitter;
+
+        if (isRateLimit) {
+          // Force token refresh check isn't needed for 429, just polite wait
+          console.warn(`[SP-API] ${label} hit rate limit (attempt ${attempt + 1}/${maxRetries + 1}); retrying in ${delayMs}ms.`);
+        } else {
+          console.warn(`[SP-API] ${label} transient error (${status || errCode || errMsg}); retrying in ${delayMs}ms.`);
+        }
+        await this.sleep(delayMs);
+      }
+    }
+    throw lastError;
+  }
+
   /**
    * Request an image upload destination
    * Follows official SP-API Uploads API (v2020-11-01) for resource 'aplus/2020-11-01/contentDocuments'
@@ -447,18 +490,21 @@ class SpApiClient {
 
     for (const url of candidateUrls) {
       try {
-        const response = await axios({
-          method: 'post',
-          url,
-          data: {},
-          headers: {
-            'x-amz-access-token': token,
-            'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
-            'Accept': 'application/json',
-            'Content-Type': 'application/json'
-          },
-          timeout: 15000
-        });
+        const response = await this.retryRequest(
+          () => axios({
+            method: 'post',
+            url,
+            data: {},
+            headers: {
+              'x-amz-access-token': token,
+              'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
+              'Accept': 'application/json',
+              'Content-Type': 'application/json'
+            },
+            timeout: 20000
+          }),
+          { label: 'createUploadDestination' }
+        );
 
         payload = response.data?.payload || response.data;
         if (payload && payload.uploadDestinationId) {
@@ -490,7 +536,10 @@ class SpApiClient {
     }
 
     if (payload.url) {
-      await this.uploadImageBinary(payload.url, buf, payload.headers || { 'Content-Type': imageContentType });
+      await this.retryRequest(
+        () => this.uploadImageBinary(payload.url, buf, payload.headers || { 'Content-Type': imageContentType }),
+        { maxRetries: 2, baseDelayMs: 600, label: 'uploadImageBinary' }
+      );
     }
 
     return payload;
@@ -628,15 +677,19 @@ class SpApiClient {
 
     const token = await this.getAccessToken();
     try {
-      const response = await axios.post(
-        `${this.endpoint}/aplus/2020-11-01/contentDocuments?marketplaceId=${this.marketplaceId}`,
-        contentDocumentPayload,
-        {
-          headers: {
-            'x-amz-access-token': token,
-            'Content-Type': 'application/json'
+      const response = await this.retryRequest(
+        () => axios.post(
+          `${this.endpoint}/aplus/2020-11-01/contentDocuments?marketplaceId=${this.marketplaceId}`,
+          contentDocumentPayload,
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Content-Type': 'application/json'
+            },
+            timeout: 20000
           }
-        }
+        ),
+        { label: 'createContentDocument' }
       );
       return response.data;
     } catch (err) {
@@ -663,15 +716,19 @@ class SpApiClient {
 
     const token = await this.getAccessToken();
     try {
-      const response = await axios.post(
-        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/asins?marketplaceId=${this.marketplaceId}`,
-        { asinSet },
-        {
-          headers: {
-            'x-amz-access-token': token,
-            'Content-Type': 'application/json'
+      const response = await this.retryRequest(
+        () => axios.post(
+          `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/asins?marketplaceId=${this.marketplaceId}`,
+          { asinSet },
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Content-Type': 'application/json'
+            },
+            timeout: 20000
           }
-        }
+        ),
+        { label: 'postContentDocumentAsinRelations' }
       );
       return response.data;
     } catch (err) {
@@ -690,11 +747,15 @@ class SpApiClient {
     }
 
     const token = await this.getAccessToken();
-    const response = await axios.get(
-      `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}?marketplaceId=${this.marketplaceId}&includedDataSet=CONTENTS,METADATA`,
-      {
-        headers: { 'x-amz-access-token': token }
-      }
+    const response = await this.retryRequest(
+      () => axios.get(
+        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}?marketplaceId=${this.marketplaceId}&includedDataSet=CONTENTS,METADATA`,
+        {
+          headers: { 'x-amz-access-token': token },
+          timeout: 20000
+        }
+      ),
+      { label: 'getContentDocument' }
     );
 
     return response.data.contentRecord;
@@ -714,13 +775,17 @@ class SpApiClient {
     if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
 
     try {
-      const response = await axios.get(url, {
-        headers: {
-          'x-amz-access-token': token,
-          'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
-          'Accept': 'application/json'
-        }
-      });
+      const response = await this.retryRequest(
+        () => axios.get(url, {
+          headers: {
+            'x-amz-access-token': token,
+            'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
+            'Accept': 'application/json'
+          },
+          timeout: 20000
+        }),
+        { label: 'searchContentDocuments' }
+      );
       return response.data;
     } catch (err) {
       let msg = err.message;
@@ -736,6 +801,25 @@ class SpApiClient {
   }
 
   /**
+   * Fetch all paginated A+ Content Documents across pages (up to maxPages safety guard).
+   */
+  async searchAllContentDocuments(maxPages = 25) {
+    if (this.isSandbox) {
+      return [];
+    }
+    const allDocs = [];
+    let nextToken = null;
+    for (let page = 0; page < maxPages; page++) {
+      const res = await this.searchContentDocuments(nextToken);
+      const list = Array.isArray(res?.contentDocumentMetadataRecordList) ? res.contentDocumentMetadataRecordList : [];
+      allDocs.push(...list);
+      nextToken = res?.nextPageToken || null;
+      if (!nextToken) break;
+    }
+    return allDocs;
+  }
+
+  /**
    * List ASINs associated with content document
    * Operation: listContentDocumentAsinRelations
    */
@@ -745,11 +829,15 @@ class SpApiClient {
     }
 
     const token = await this.getAccessToken();
-    const response = await axios.get(
-      `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/asins?marketplaceId=${this.marketplaceId}`,
-      {
-        headers: { 'x-amz-access-token': token }
-      }
+    const response = await this.retryRequest(
+      () => axios.get(
+        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/asins?marketplaceId=${this.marketplaceId}`,
+        {
+          headers: { 'x-amz-access-token': token },
+          timeout: 20000
+        }
+      ),
+      { label: 'listContentDocumentAsinRelations' }
     );
 
     return response.data;
@@ -771,11 +859,15 @@ class SpApiClient {
 
     try {
       const token = await this.getAccessToken();
-      const response = await axios.get(
-        `${this.endpoint}/aplus/2020-11-01/contentPublishRecords?marketplaceId=${this.marketplaceId}&asin=${clean}`,
-        {
-          headers: { 'x-amz-access-token': token }
-        }
+      const response = await this.retryRequest(
+        () => axios.get(
+          `${this.endpoint}/aplus/2020-11-01/contentPublishRecords?marketplaceId=${this.marketplaceId}&asin=${clean}`,
+          {
+            headers: { 'x-amz-access-token': token },
+            timeout: 20000
+          }
+        ),
+        { label: 'searchContentPublishRecords' }
       );
 
       return response.data || { publishRecordList: [] };
@@ -803,15 +895,19 @@ class SpApiClient {
 
     const token = await this.getAccessToken();
     try {
-      const response = await axios.post(
-        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/approvalSubmissions?marketplaceId=${this.marketplaceId}`,
-        {},
-        {
-          headers: {
-            'x-amz-access-token': token,
-            'Content-Type': 'application/json'
+      const response = await this.retryRequest(
+        () => axios.post(
+          `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/approvalSubmissions?marketplaceId=${this.marketplaceId}`,
+          {},
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Content-Type': 'application/json'
+            },
+            timeout: 20000
           }
-        }
+        ),
+        { label: 'postContentDocumentApprovalSubmission' }
       );
       return response.data;
     } catch (err) {
@@ -835,15 +931,19 @@ class SpApiClient {
     }
 
     const token = await this.getAccessToken();
-    const response = await axios.post(
-      `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}?marketplaceId=${this.marketplaceId}`,
-      contentDocumentPayload,
-      {
-        headers: {
-          'x-amz-access-token': token,
-          'Content-Type': 'application/json'
+    const response = await this.retryRequest(
+      () => axios.post(
+        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}?marketplaceId=${this.marketplaceId}`,
+        contentDocumentPayload,
+        {
+          headers: {
+            'x-amz-access-token': token,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
         }
-      }
+      ),
+      { label: 'updateContentDocument' }
     );
 
     return response.data;
@@ -867,15 +967,19 @@ class SpApiClient {
       url += `&asinSet=${encodeURIComponent(asinSet.join(','))}`;
     }
 
-    const response = await axios.post(
-      url,
-      contentDocumentPayload,
-      {
-        headers: {
-          'x-amz-access-token': token,
-          'Content-Type': 'application/json'
+    const response = await this.retryRequest(
+      () => axios.post(
+        url,
+        contentDocumentPayload,
+        {
+          headers: {
+            'x-amz-access-token': token,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
         }
-      }
+      ),
+      { label: 'validateContentDocumentAsinRelations' }
     );
 
     return response.data;
@@ -898,7 +1002,8 @@ class SpApiClient {
         headers: {
           'x-amz-access-token': token,
           'Content-Type': 'application/json'
-        }
+        },
+        timeout: 20000
       }
     );
 
@@ -942,7 +1047,7 @@ class SpApiClient {
     let contentModuleList = [];
 
     if (tier === 'PREMIUM') {
-      contentModuleList = cappedSlides.map(slide => {
+      contentModuleList = cappedSlides.map((slide, index) => {
         const shouldIncludeHeadline = Boolean(options.includeHeadline);
         const productLabel = String(name || asin || '').trim();
         const headlineText = String(slide.title || productLabel).trim().slice(0, 80);

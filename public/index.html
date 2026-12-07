@@ -3,28 +3,63 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>A+ Content Operations</title>
-  <meta name="description" content="Manage Amazon A+ catalog status, slide assets, and publication jobs.">
+  <meta name="theme-color" content="#090d16">
+  <title>A+ Content Studio · Amazon Seller Operations</title>
+  <meta name="description" content="Sync A+ folders, validate 7-slide assets, flag missing ASINs, and publish Amazon A+ content in bulk or individually.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="app-layout">
+    <!-- Royal Black Gradient Workspace Sidebar -->
     <aside class="workspace-sidebar">
       <div class="sidebar-brand">
-        <span class="logo-icon" aria-hidden="true">A+</span>
+        <span class="logo-icon" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="24" height="24" fill="none">
+            <path d="M12.5 9.5H16.3L23.2 26.5H19.1L17.7 22.7H11.1L9.7 26.5H5.8L12.5 9.5ZM12 19.6H16.8L14.4 13.1L12 19.6Z" fill="#ffffff"/>
+            <path d="M25.6 11.2H28.5V14.7H32V17.6H28.5V21.1H25.6V17.6H22.1V14.7H25.6V11.2Z" fill="#f5d061"/>
+          </svg>
+        </span>
         <div>
-          <span class="brand-overline">SELLER OPERATIONS</span>
-          <span class="logo-title">A+ Content</span>
+          <span class="brand-overline">ROYAL SELLER SUITE</span>
+          <span class="logo-title">A+ Studio</span>
         </div>
       </div>
 
       <div class="sidebar-section-label">WORKSPACE</div>
       <nav class="tab-navigation" aria-label="Workspace">
-        <button class="nav-tab active" data-tab="listings-tab" aria-selected="true">Catalog</button>
-        <button class="nav-tab" data-tab="slides-tab" aria-selected="false">Slide manager</button>
-        <button class="nav-tab" data-tab="queue-tab" aria-selected="false">Publication queue</button>
-        <button class="nav-tab" data-tab="settings-tab" aria-selected="false">Settings</button>
+        <button class="nav-tab active" data-tab="listings-tab" aria-selected="true" type="button">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+            <rect x="11.5" y="3" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+            <rect x="2.5" y="11" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+            <rect x="11.5" y="11" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+          </svg>
+          <span>Catalog</span>
+        </button>
+        <button class="nav-tab" data-tab="slides-tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="2.5" y="4" width="15" height="12" rx="2" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M5.5 13L8.8 9.7L11.5 12.2L13.6 10.3L16 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="7" cy="7.5" r="1.1" fill="currentColor"/>
+          </svg>
+          <span>Slides</span>
+        </button>
+        <button class="nav-tab" data-tab="queue-tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+            <path d="M4 5.5H16M4 10H16M4 14.5H11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            <circle cx="15" cy="14.5" r="2.2" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+          <span>Queue</span>
+          <span class="nav-live-dot" id="navQueuePulse" hidden aria-hidden="true"></span>
+        </button>
+        <button class="nav-tab" data-tab="settings-tab" aria-selected="false" type="button">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="2.7" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M10 2.8V4.6M10 15.4V17.2M2.8 10H4.6M15.4 10H17.2M4.9 4.9L6.2 6.2M13.8 13.8L15.1 15.1M15.1 4.9L13.8 6.2M6.2 13.8L4.9 15.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span>Settings</span>
+        </button>
       </nav>
 
       <div class="sidebar-status">
@@ -34,31 +69,44 @@
       </div>
     </aside>
 
+    <!-- Top Action Header -->
     <header class="top-nav">
       <div class="page-heading">
         <span class="page-eyebrow">A+ CONTENT OPERATIONS</span>
         <h1 id="pageTitle">Catalog</h1>
-        <p id="pageDescription">Review listing status and identify the next action.</p>
+        <p id="pageDescription">Sync your A+ folder against your catalog, flag missing ASINs, and publish in one click.</p>
       </div>
       <div class="nav-right">
-        <button id="refreshDataBtn" class="btn btn-secondary btn-sm" title="Refresh catalog">Refresh catalog</button>
-        <button id="openBulkUploadBtn" class="btn btn-primary btn-sm">Open queue</button>
+        <button id="refreshDataBtn" class="btn btn-secondary btn-sm" type="button" title="Refresh catalog">
+          <svg class="btn-icon icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+            <path d="M16.5 10A6.5 6.5 0 1 1 14.4 5.2M16.5 3.5V6.8H13.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Refresh catalog</span>
+        </button>
+        <button id="openBulkUploadBtn" class="btn btn-royal-outline btn-sm" type="button">
+          <svg class="btn-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+            <path d="M4 5.5H16M4 10H16M4 14.5H11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+          <span>Open queue</span>
+        </button>
       </div>
     </header>
 
     <!-- KPI Metric Cards Bar -->
-    <section class="kpi-banner">
-      <div class="kpi-card">
+    <section class="kpi-banner" aria-label="Catalog metrics">
+      <div class="kpi-card kpi-royal">
         <div class="kpi-header">
           <span class="kpi-label">Total Listings</span>
+          <span class="kpi-accent-dot dot-royal" aria-hidden="true"></span>
         </div>
         <div class="kpi-value" id="kpiTotal">—</div>
-        <span class="kpi-foot">Tracked ASINs in catalog</span>
+        <span class="kpi-foot" id="kpiTotalFoot">Tracked ASINs in catalog</span>
       </div>
 
-      <div class="kpi-card kpi-success">
+      <div class="kpi-card kpi-gold-pearl">
         <div class="kpi-header">
           <span class="kpi-label">Live on Amazon</span>
+          <span class="kpi-accent-dot dot-gold" aria-hidden="true"></span>
         </div>
         <div class="kpi-value" id="kpiLive">—</div>
         <span class="kpi-foot" id="kpiLivePercent">Waiting for catalog</span>
@@ -67,6 +115,7 @@
       <div class="kpi-card kpi-warning">
         <div class="kpi-header">
           <span class="kpi-label">In Review (Submitted)</span>
+          <span class="kpi-accent-dot dot-amber" aria-hidden="true"></span>
         </div>
         <div class="kpi-value" id="kpiSubmitted">—</div>
         <span class="kpi-foot">Amazon moderation pending</span>
@@ -74,53 +123,161 @@
 
       <div class="kpi-card kpi-danger">
         <div class="kpi-header">
-          <span class="kpi-label">Moderation Errors</span>
+          <span class="kpi-label">Flagged / Errors</span>
+          <span class="kpi-accent-dot dot-danger" aria-hidden="true"></span>
         </div>
         <div class="kpi-value" id="kpiErrors">—</div>
-        <span class="kpi-foot">Action required (Rejected)</span>
+        <span class="kpi-foot" id="kpiErrorsFoot">Rejected or flagged ASINs</span>
       </div>
 
       <div class="kpi-card kpi-neutral">
         <div class="kpi-header">
           <span class="kpi-label">Draft / Pending</span>
+          <span class="kpi-accent-dot dot-slate" aria-hidden="true"></span>
         </div>
         <div class="kpi-value" id="kpiDraft">—</div>
         <span class="kpi-foot">Not yet submitted to Amazon</span>
       </div>
     </section>
 
-    <!-- Tab 1: Catalog Listings Table & Live Status Checker -->
+    <!-- Tab 1: Catalog Listings Table, Folder Sync & One-Click Bulk Publish -->
     <main id="listings-tab" class="tab-content active">
+      <!-- Folder Sync & One-Click Bulk Publish Studio -->
+      <section class="card folder-sync-panel" aria-label="Folder sync and bulk publish">
+        <div class="folder-sync-top">
+          <div class="folder-sync-heading">
+            <div class="folder-sync-title-row">
+              <span class="royal-badge-tag">BULK SYNC STUDIO</span>
+              <h2 class="card-title">Folder Sync &amp; One-Click Push All</h2>
+            </div>
+            <p class="card-desc">Select your A+ graphics folder, verify every dashboard ASIN, flag missing folders, and publish all ready listings in one click.</p>
+          </div>
+          <span class="pill-badge pill-draft" id="folderSyncStateBadge">No folder synced</span>
+        </div>
+
+        <div class="folder-sync-controls">
+          <div class="folder-sync-inputs">
+            <label class="btn btn-royal-dark file-picker-button" id="selectCatalogFolderLabel">
+              <svg class="btn-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+                <path d="M2.5 5.5C2.5 4.67 3.17 4 4 4H8.2L9.8 5.8H16C16.83 5.8 17.5 6.47 17.5 7.3V14.5C17.5 15.33 16.83 16 16 16H4C3.17 16 2.5 15.33 2.5 14.5V5.5Z" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>Select A+ Folder</span>
+              <input type="file" id="catalogFolderInput" webkitdirectory directory multiple style="display:none;">
+            </label>
+
+            <div class="folder-path-chip">
+              <input type="text" id="catalogHostPathInput" class="form-input form-input-compact" aria-label="A+ folder name or host path" placeholder="Selected folder or local host path…">
+            </div>
+          </div>
+
+          <div class="folder-sync-actions">
+            <button id="syncCheckFolderBtn" class="btn btn-blue-soft" type="button" title="Check all dashboard ASINs against the selected folder">
+              <svg class="btn-icon sync-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+                <path d="M16 10A6 6 0 1 1 13.7 5.3M16 3.5V6.6H12.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M7.5 10.2L9.3 12L12.7 8.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Sync &amp; Check All</span>
+            </button>
+
+            <button id="publishAllReadyBtn" class="btn btn-primary btn-gold-accent" type="button" title="Publish all matched ASINs with complete 7-slide sets">
+              <svg class="btn-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+                <path d="M10 3.5V13.5M10 3.5L6.2 7.3M10 3.5L13.8 7.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4 13.5V15.5C4 16.05 4.45 16.5 5 16.5H15C15.55 16.5 16 16.05 16 15.5V13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+              <span>Publish All Ready (<span id="publishAllReadyCount">0</span>)</span>
+            </button>
+
+            <button id="exportFlaggedBtn" class="btn btn-secondary btn-sm" type="button" hidden title="Download CSV of ASINs missing or incomplete in the selected folder">
+              Export Flagged CSV
+            </button>
+          </div>
+        </div>
+
+        <div class="sync-scanner-bar" id="folderSyncScanner" hidden aria-hidden="true">
+          <div class="sync-scanner-fill"></div>
+        </div>
+
+        <!-- Sync Results Breakdown -->
+        <div class="sync-summary-grid" id="folderSyncSummary" hidden>
+          <button type="button" class="sync-stat-tile tile-ready" id="tileFilterReady">
+            <span class="sync-stat-label">Matched &amp; Ready (7/7)</span>
+            <strong class="sync-stat-value" id="syncReadyCount">0</strong>
+            <span class="sync-stat-sub">Click to view ready ASINs</span>
+          </button>
+
+          <button type="button" class="sync-stat-tile tile-incomplete" id="tileFilterIncomplete">
+            <span class="sync-stat-label">Incomplete Slides (&lt;7)</span>
+            <strong class="sync-stat-value" id="syncIncompleteCount">0</strong>
+            <span class="sync-stat-sub">Missing some slide images</span>
+          </button>
+
+          <button type="button" class="sync-stat-tile tile-flagged" id="tileFilterMissing">
+            <span class="sync-stat-label">Flagged: Not in Folder</span>
+            <strong class="sync-stat-value" id="syncMissingCount">0</strong>
+            <span class="sync-stat-sub">ASIN folder not found</span>
+          </button>
+
+          <button type="button" class="sync-stat-tile tile-extra" id="tileViewExtra">
+            <span class="sync-stat-label">Extra Folders Found</span>
+            <strong class="sync-stat-value" id="syncExtraCount">0</strong>
+            <span class="sync-stat-sub">In folder, not on dashboard</span>
+          </button>
+        </div>
+
+        <div class="flagged-warning-banner" id="flaggedWarningBanner" hidden role="status" aria-live="polite">
+          <div class="flagged-warning-copy">
+            <strong id="flaggedWarningTitle">Flagged ASINs detected</strong>
+            <span id="flaggedWarningMessage"></span>
+          </div>
+          <div class="flagged-warning-actions">
+            <button type="button" class="btn btn-xs btn-danger-outline" id="viewFlaggedOnlyBtn">Show flagged</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="bannerExportFlaggedBtn">Download CSV</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Catalog Table Card -->
       <div class="card table-card">
         <div class="catalog-heading">
           <div>
             <h2 class="card-title">Listing records</h2>
-            <p class="card-desc">Search by title, ASIN, or SKU, then filter by operational status.</p>
+            <p class="card-desc">Search by title, ASIN, or SKU, filter by folder or Amazon status, and publish individually or in bulk.</p>
           </div>
           <span class="catalog-load-status" id="catalogLoadStatus" role="status" aria-live="polite">Loading catalog…</span>
         </div>
+
         <div class="table-toolbar">
           <div class="search-box">
-            <input type="search" id="searchInput" aria-label="Search listings" placeholder="Search ASIN, SKU, or title">
-          </div>
-
-          <div class="filter-pills">
-            <button class="pill-btn active" data-filter="ALL">All (<span id="pillAllCount">0</span>)</button>
-            <button class="pill-btn" data-filter="APPROVED">Approved</button>
-            <button class="pill-btn" data-filter="SUBMITTED">In Review</button>
-            <button class="pill-btn" data-filter="REJECTED">Rejected</button>
-            <button class="pill-btn" data-filter="FAILED">Publish failed</button>
-            <button class="pill-btn" data-filter="SIMULATED">Sandbox run</button>
-            <button class="pill-btn" data-filter="DRAFT">Draft</button>
+            <svg class="search-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M13.2 13.2L16.5 16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <input type="search" id="searchInput" aria-label="Search listings" placeholder="Search ASIN, SKU, or title…">
           </div>
 
           <div class="toolbar-actions">
-            <button id="batchSelectedBtn" class="btn btn-primary btn-sm" disabled title="Publish A+ content to selected listings">
+            <button id="retryFailedBtn" class="btn btn-warning-outline btn-sm" type="button" hidden title="Retry all failed publications">
+              Retry failed (<span id="failedCountBadge">0</span>)
+            </button>
+            <button id="batchSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled title="Publish A+ content to selected listings">
               Push selected (<span id="selectedCount">0</span>)
             </button>
-            <button id="auditSelectedBtn" class="btn btn-secondary btn-sm" disabled title="Check live status for selected listings">
+            <button id="auditSelectedBtn" class="btn btn-secondary btn-sm" type="button" disabled title="Check live status for selected listings">
               Audit selected
             </button>
+          </div>
+
+          <div class="filter-pills" role="group" aria-label="Filter listings by status">
+            <button class="pill-btn active" data-filter="ALL" type="button">All (<span id="pillAllCount">0</span>)</button>
+            <button class="pill-btn pill-filter-ready" data-filter="FOLDER_READY" type="button" id="pillFolderReady" hidden>Ready in folder (<span id="pillFolderReadyCount">0</span>)</button>
+            <button class="pill-btn pill-filter-flagged" data-filter="FOLDER_MISSING" type="button" id="pillFolderMissing" hidden>Flagged missing (<span id="pillFolderMissingCount">0</span>)</button>
+            <button class="pill-btn pill-filter-incomplete" data-filter="FOLDER_INCOMPLETE" type="button" id="pillFolderIncomplete" hidden>Incomplete (<span id="pillFolderIncompleteCount">0</span>)</button>
+            <button class="pill-btn" data-filter="APPROVED" type="button">Approved</button>
+            <button class="pill-btn" data-filter="SUBMITTED" type="button">In Review</button>
+            <button class="pill-btn" data-filter="REJECTED" type="button">Rejected</button>
+            <button class="pill-btn" data-filter="FAILED" type="button">Publish failed</button>
+            <button class="pill-btn" data-filter="SIMULATED" type="button">Sandbox run</button>
+            <button class="pill-btn" data-filter="DRAFT" type="button">Draft</button>
           </div>
         </div>
 
@@ -129,15 +286,16 @@
             <caption class="sr-only">Catalog listings and A+ content status</caption>
             <thead>
               <tr>
-                <th width="40"><input type="checkbox" id="selectAllCheckbox" aria-label="Select all listings on this page"></th>
-                <th width="115">ASIN</th>
-                <th width="135">SKU</th>
-                <th>Product Title</th>
-                <th width="90">Layout</th>
-                <th width="100">Status</th>
-                <th width="100">Live status</th>
-                <th width="145">Moderation / Errors</th>
-                <th width="155">Actions</th>
+                <th class="col-check"><input type="checkbox" id="selectAllCheckbox" aria-label="Select all listings on this page"></th>
+                <th class="col-asin">ASIN</th>
+                <th class="col-sku">SKU</th>
+                <th class="col-title">Product Title</th>
+                <th class="col-folder">Folder Assets</th>
+                <th class="col-layout">Layout</th>
+                <th class="col-status">Status</th>
+                <th class="col-live">Live status</th>
+                <th class="col-errors">Moderation / Errors</th>
+                <th class="col-actions">Actions</th>
               </tr>
             </thead>
             <tbody id="listingsTableBody">
@@ -150,9 +308,9 @@
         <div class="table-footer">
           <div class="pagination-info" id="paginationInfo">No catalog loaded</div>
           <div class="pagination-controls">
-            <button id="prevPageBtn" class="btn btn-sm btn-secondary" disabled>Previous</button>
+            <button id="prevPageBtn" class="btn btn-sm btn-secondary" type="button" disabled>Previous</button>
             <span class="page-indicator" id="pageIndicator">—</span>
-            <button id="nextPageBtn" class="btn btn-sm btn-secondary" disabled>Next</button>
+            <button id="nextPageBtn" class="btn btn-sm btn-secondary" type="button" disabled>Next</button>
           </div>
         </div>
       </div>
@@ -168,7 +326,7 @@
                 <h2 class="card-title">A+ content modules</h2>
                 <p class="card-desc">Load the seven image assets for the selected ASIN, then validate the files before publishing.</p>
               </div>
-              <div class="preset-selector" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <div class="preset-selector">
                 <label for="aplusContentTier">A+ tier</label>
                 <select id="aplusContentTier" class="form-input form-input-compact">
                   <option value="PREMIUM" selected>Premium A+</option>
@@ -192,7 +350,8 @@
               </div>
               <div class="asset-field">
                 <label for="slideManagerAsinInput">Target ASIN</label>
-                <input type="text" id="slideManagerAsinInput" class="form-input asin-input" placeholder="Enter ASIN">
+                <input type="text" id="slideManagerAsinInput" list="catalogAsinDatalist" class="form-input asin-input" placeholder="Enter or pick ASIN">
+                <datalist id="catalogAsinDatalist"></datalist>
               </div>
               <button id="loadLocalSlidesBtn" class="btn btn-secondary btn-sm" type="button">
                 Load ASIN assets
@@ -204,6 +363,14 @@
               <span id="loadLocalSlidesStatus" class="inline-status" role="status" aria-live="polite"></span>
             </div>
 
+            <div class="slide-asin-context" id="slideAsinContextBar" hidden>
+              <div class="slide-asin-context-main">
+                <strong id="slideContextTitle">Select an ASIN</strong>
+                <span id="slideContextMeta" class="sku-code"></span>
+              </div>
+              <span id="slideContextFolderBadge" class="pill-badge pill-draft">Not checked</span>
+            </div>
+
             <!-- Slide Upload Slots -->
             <div class="slides-grid" id="slidesGrid">
               <!-- Slide 1 -->
@@ -211,11 +378,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 1</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone1" role="button" tabindex="0" aria-label="Choose slide 1 image">
                   <div class="drop-preview" id="preview1">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 1 image">
                 </div>
@@ -226,11 +393,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 2</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone2" role="button" tabindex="0" aria-label="Choose slide 2 image">
                   <div class="drop-preview" id="preview2">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 2 image">
                 </div>
@@ -241,11 +408,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 3</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone3" role="button" tabindex="0" aria-label="Choose slide 3 image">
                   <div class="drop-preview" id="preview3">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 3 image">
                 </div>
@@ -256,11 +423,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 4</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone4" role="button" tabindex="0" aria-label="Choose slide 4 image">
                   <div class="drop-preview" id="preview4">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 4 image">
                 </div>
@@ -271,11 +438,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 5</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone5" role="button" tabindex="0" aria-label="Choose slide 5 image">
                   <div class="drop-preview" id="preview5">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 5 image">
                 </div>
@@ -286,11 +453,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 6</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone6" role="button" tabindex="0" aria-label="Choose slide 6 image">
                   <div class="drop-preview" id="preview6">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 6 image">
                 </div>
@@ -301,11 +468,11 @@
                 <div class="slide-card-header">
                   <span class="slide-num">Slide 7</span>
                   <span class="slide-type-tag">Image asset</span>
-                  <span class="slide-dim">970 × 600 px</span>
+                  <span class="slide-dim">1464 × 600 px</span>
                 </div>
                 <div class="slide-dropzone" id="dropzone7" role="button" tabindex="0" aria-label="Choose slide 7 image">
                   <div class="drop-preview" id="preview7">
-                  <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                    <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
                   </div>
                   <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 7 image">
                 </div>
@@ -314,10 +481,10 @@
 
             <!-- Slide Actions -->
             <div class="card-footer flex-between">
-              <button id="validateSlideSetBtn" class="btn btn-secondary">
+              <button id="validateSlideSetBtn" class="btn btn-secondary" type="button">
                 Run preflight validation
               </button>
-              <button id="applyToAsinBtn" class="btn btn-primary">
+              <button id="applyToAsinBtn" class="btn btn-primary btn-gold-accent" type="button">
                 Publish to target ASIN
               </button>
             </div>
@@ -351,6 +518,7 @@
             <h2 class="card-title">Bulk execution queue</h2>
             <p class="card-desc">Review server-reported progress for catalog publication jobs.</p>
           </div>
+          <span class="pill-badge pill-draft" id="queueStatusBadge">Idle</span>
         </div>
 
         <div class="queue-controls">
@@ -368,10 +536,13 @@
             </label>
           </div>
           <div class="queue-actions">
-            <button id="startBulkAllBtn" class="btn btn-primary">
+            <button id="startBulkReadyBtn" class="btn btn-primary btn-gold-accent" type="button">
+              Publish Ready Only (<span id="queueReadyCount">0</span>)
+            </button>
+            <button id="startBulkAllBtn" class="btn btn-secondary" type="button">
               Publish full catalog
             </button>
-            <button id="stopQueueBtn" class="btn btn-danger btn-sm" disabled>
+            <button id="stopQueueBtn" class="btn btn-danger btn-sm" type="button" disabled>
               Cancel queue
             </button>
           </div>
@@ -403,11 +574,11 @@
           </div>
         </div>
 
-        <!-- Real-Time Terminal Log -->
+        <!-- Real-Time Royal Black Terminal Log -->
         <div class="terminal-card">
           <div class="terminal-header">
             <span class="terminal-title">Execution log</span>
-            <button id="clearLogsBtn" class="btn btn-xs btn-secondary">Clear</button>
+            <button id="clearLogsBtn" class="btn btn-xs btn-secondary" type="button">Clear</button>
           </div>
           <div class="terminal-window" id="terminalLog" role="log" aria-live="polite">
             <p class="queue-empty">No batch activity yet.</p>
@@ -416,15 +587,13 @@
       </div>
     </main>
 
-
-
-    <!-- Tab 5: Settings (OMS Database & SP-API) -->
+    <!-- Tab 4: Settings (OMS Database & SP-API) -->
     <main id="settings-tab" class="tab-content">
       <!-- 1. OMS Database Connection Card -->
-      <div class="card settings-card" style="margin-bottom: 24px;">
-        <div class="card-header" style="margin-bottom: 12px;">
+      <div class="card settings-card">
+        <div class="card-header">
           <div>
-          <h2 class="card-title">OMS database connection</h2>
+            <h2 class="card-title">OMS database connection</h2>
             <p class="card-desc">Enter your credentials and test the connection immediately without needing to save first.</p>
           </div>
           <span id="dbStatusBadge" class="pill-badge pill-draft">Checking…</span>
@@ -436,7 +605,7 @@
               <label class="form-label" for="cfgDbHost">DB Host (IP / Hostname)</label>
               <input type="text" id="cfgDbHost" class="form-input" placeholder="e.g. database-host.com">
             </div>
-            <div class="form-group" style="width: 120px;">
+            <div class="form-group form-group-port">
               <label class="form-label" for="cfgDbPort">DB Port</label>
               <input type="number" id="cfgDbPort" class="form-input" value="3306" placeholder="3306">
             </div>
@@ -457,7 +626,7 @@
             </div>
           </div>
 
-          <div style="display: flex; gap: 10px; margin-bottom: 20px;">
+          <div class="form-actions form-actions-inline">
             <button type="button" id="testDbConnectionBtn" class="btn btn-secondary">
               Test Database Connection
             </button>
@@ -468,28 +637,24 @@
 
           <!-- Clean Dropdown Table & Query Target Configuration -->
           <div class="query-setup">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-              <h4>
-                Database query setup
-              </h4>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <span id="tableDiscoveryBadge" class="pill-badge pill-draft" style="font-size: 11px;">Connect DB to populate</span>
-              </div>
+            <div class="query-setup-header">
+              <h4>Database query setup</h4>
+              <span id="tableDiscoveryBadge" class="pill-badge pill-draft">Connect DB to populate</span>
             </div>
-            
+
             <div class="query-note">
               <strong>Listing sync:</strong><br>
-              Connects to your database, loads table names into the dropdowns, and joins your Amazon listing table with your Products master table to fetch listings & images.<br>
+              Connects to your database, loads table names into the dropdowns, and joins your Amazon listing table with your Products master table to fetch listings &amp; images.<br>
               <span>Search or pick your tables and optional filter criteria from the fields below.</span>
             </div>
 
             <div class="form-row">
               <div class="form-group flex-1">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                  <label class="form-label" for="selDbAmazonTable" style="margin-bottom: 0;">Amazon Listing Table</label>
+                <div class="label-split-row">
+                  <label class="form-label" for="selDbAmazonTable">Amazon Listing Table</label>
                   <label for="searchDbAmazonTable" class="field-utility-label">Search tables</label>
                 </div>
-                <input type="text" id="searchDbAmazonTable" class="form-input" placeholder="Type to search table (e.g. amazon, india)..." style="margin-bottom: 6px; font-size: 12px; padding: 6px 10px;">
+                <input type="text" id="searchDbAmazonTable" class="form-input form-input-search-mini" placeholder="Type to search table (e.g. amazon, india)...">
                 <select id="selDbAmazonTable" class="form-input">
                   <option value="">-- Click 'Test Connection' to discover tables --</option>
                 </select>
@@ -497,21 +662,21 @@
               </div>
               <div class="form-group flex-1">
                 <label class="form-label" for="cfgDbMarketplaceCol">Marketplace Filter Column (Optional)</label>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <input type="text" id="cfgDbMarketplaceCol" class="form-input" value="" placeholder="Column (e.g. marketplace)" style="flex: 1;" title="Marketplace column name">
+                <div class="filter-pair-row">
+                  <input type="text" id="cfgDbMarketplaceCol" class="form-input" value="" placeholder="Column (e.g. marketplace)" title="Marketplace column name">
                   <span class="inline-equals">=</span>
-                  <input type="text" id="cfgDbMarketplaceVal" class="form-input" value="" placeholder="Filter value (e.g. sf_amazon)" style="flex: 1;" title="Marketplace value" aria-label="Marketplace filter value">
+                  <input type="text" id="cfgDbMarketplaceVal" class="form-input" value="" placeholder="Filter value (e.g. sf_amazon)" title="Marketplace value" aria-label="Marketplace filter value">
                 </div>
               </div>
             </div>
 
             <div class="form-row">
               <div class="form-group flex-1">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                  <label class="form-label" for="selDbProductsTable" style="margin-bottom: 0;">Products Master Table</label>
+                <div class="label-split-row">
+                  <label class="form-label" for="selDbProductsTable">Products Master Table</label>
                   <label for="searchDbProductsTable" class="field-utility-label">Search tables</label>
                 </div>
-                <input type="text" id="searchDbProductsTable" class="form-input" placeholder="Type to search table (e.g. product, fry)..." style="margin-bottom: 6px; font-size: 12px; padding: 6px 10px;">
+                <input type="text" id="searchDbProductsTable" class="form-input form-input-search-mini" placeholder="Type to search table (e.g. product, fry)...">
                 <select id="selDbProductsTable" class="form-input">
                   <option value="">-- Click 'Test Connection' to discover tables --</option>
                 </select>
@@ -519,10 +684,10 @@
               </div>
               <div class="form-group flex-1">
                 <label class="form-label" for="cfgDbCategoryCol">Category Filter Column (Optional)</label>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <input type="text" id="cfgDbCategoryCol" class="form-input" value="" placeholder="Column (e.g. product_classification)" style="flex: 1;" title="Category column name">
+                <div class="filter-pair-row">
+                  <input type="text" id="cfgDbCategoryCol" class="form-input" value="" placeholder="Column (e.g. product_classification)" title="Category column name">
                   <span class="inline-equals">=</span>
-                  <input type="text" id="cfgDbCategoryVal" class="form-input" value="" placeholder="Filter value (e.g. PTFS)" style="flex: 1;" title="Category filter value" aria-label="Category filter value">
+                  <input type="text" id="cfgDbCategoryVal" class="form-input" value="" placeholder="Filter value (e.g. PTFS)" title="Category filter value" aria-label="Category filter value">
                 </div>
               </div>
             </div>
@@ -542,13 +707,13 @@
           </div>
 
           <div class="form-actions">
-            <button type="button" id="syncOmsDbBtn" class="btn btn-outline" style="font-weight: 600; padding: 10px 18px;">
+            <button type="button" id="syncOmsDbBtn" class="btn btn-outline">
               Fetch listings from database
             </button>
           </div>
         </form>
 
-        <div id="dbStatusCallout" class="status-callout" style="display: none; margin-top: 14px;"></div>
+        <div id="dbStatusCallout" class="status-callout" style="display: none;"></div>
       </div>
 
       <!-- 2. Amazon SP-API Configuration Card -->
@@ -569,12 +734,10 @@
         </div>
 
         <div class="settings-notice settings-notice-warning">
-          <div style="font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
-            <span>Resolving a 403 Forbidden response</span>
-          </div>
+          <div class="notice-heading">Resolving a 403 Forbidden response</div>
           <div>
             If upload destinations or catalog sync fail with 403:
-            <ol style="margin: 6px 0 0 16px; padding: 0;">
+            <ol>
               <li>In Amazon Seller Central, go to <strong>Partner Network</strong> &rarr; <strong>Develop Apps</strong>.</li>
               <li>Click <strong>Edit App</strong> on your registered app, and verify that the <strong>Product Listing</strong> role is checked.</li>
               <li><strong>Critical Step:</strong> After adding the role, click <strong>Authorize</strong> next to your app in Develop Apps to generate an updated <strong>Refresh Token</strong> (refresh tokens only carry roles granted at authorization time).</li>
@@ -608,7 +771,7 @@
             <div class="form-group flex-1">
               <label class="form-label" for="cfgAwsRegion">AWS Region <code class="env-variable">EU_AWS_REGION</code></label>
               <select id="cfgAwsRegion" class="form-input">
-                <option value="eu-west-1" selected>eu-west-1 (Europe & India: amazon.in, UK, DE, FR, IT, ES)</option>
+                <option value="eu-west-1" selected>eu-west-1 (Europe &amp; India: amazon.in, UK, DE, FR, IT, ES)</option>
                 <option value="us-east-1">us-east-1 (North America: amazon.com, CA, MX, BR)</option>
                 <option value="us-west-2">us-west-2 (Far East: amazon.co.jp, AU, SG)</option>
               </select>
@@ -628,7 +791,7 @@
           </div>
 
           <div class="form-group">
-      <label class="checkbox-label">
+            <label class="checkbox-label">
               <input type="checkbox" id="cfgSandboxMode">
               <span>Enable Sandbox Simulation Mode (Test workflows safely without altering live Amazon catalog)</span>
             </label>
@@ -654,10 +817,10 @@
       </div>
 
       <!-- 3. Local A+ Graphics Root Directory Configuration -->
-      <div class="card settings-card" style="margin-top: 24px;">
-        <div class="card-header" style="margin-bottom: 12px;">
+      <div class="card settings-card">
+        <div class="card-header">
           <div>
-          <h2 class="card-title">A+ graphics folder</h2>
+            <h2 class="card-title">A+ graphics folder</h2>
             <p class="card-desc">Scan your root graphics directory containing ASIN subfolders (e.g. <code>A+Premium/{ASIN}/A+1.jpg</code>) from the host or directly in your browser.</p>
           </div>
           <span id="assetsDirStatusBadge" class="pill-badge pill-draft">Auto-Detected</span>
@@ -666,13 +829,13 @@
         <div class="form-row">
           <div class="form-group flex-1">
             <label class="form-label" for="cfgGraphicsDir">A+ graphics root directory</label>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <input type="text" id="cfgGraphicsDir" class="form-input" placeholder="Path on local host, or browse folder in browser" style="font-family: monospace; flex: 1 1 260px;">
-              <label class="btn btn-primary file-picker-button" style="white-space: nowrap;">
+            <div class="folder-browse-row">
+              <input type="text" id="cfgGraphicsDir" class="form-input font-mono-input" placeholder="Path on local host, or browse folder in browser">
+              <label class="btn btn-primary file-picker-button">
                 Browse &amp; scan local folder
                 <input type="file" id="settingsFolderInput" webkitdirectory directory multiple style="display:none;">
               </label>
-              <button type="button" id="scanGraphicsDirBtn" class="btn btn-secondary" style="white-space: nowrap;">
+              <button type="button" id="scanGraphicsDirBtn" class="btn btn-secondary">
                 Scan host path
               </button>
             </div>
@@ -682,14 +845,14 @@
           </div>
         </div>
 
-        <div id="assetsDirScanCallout" class="status-callout" style="display: none; margin-top: 12px;"></div>
+        <div id="assetsDirScanCallout" class="status-callout" style="display: none;"></div>
       </div>
 
       <!-- 4. Manual Catalog Import & Template Tools -->
-      <div class="card settings-card" style="margin-top: 24px;">
+      <div class="card settings-card">
         <h2 class="card-title">Catalog import and templates</h2>
-        <p class="card-desc">Import ASIN & SKU records manually via file upload, or download clean starter templates.</p>
-        <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px;">
+        <p class="card-desc">Import ASIN &amp; SKU records manually via file upload, or download clean starter templates.</p>
+        <div class="form-actions">
           <button type="button" id="openSkuAsinUploadBtn" class="btn btn-primary btn-sm" title="Upload CSV or TXT file with SKU and ASIN">
             Import SKU and ASIN file
           </button>
@@ -706,7 +869,6 @@
         </div>
       </div>
     </main>
-
   </div>
 
   <!-- Moderation Error Details Modal -->
@@ -714,7 +876,7 @@
     <div class="modal-content">
       <div class="modal-header">
         <h3 class="modal-title" id="errorModalTitle">Listing issue details</h3>
-        <button class="modal-close" id="closeErrorModalBtn" aria-label="Close dialog">&times;</button>
+        <button class="modal-close" id="closeErrorModalBtn" type="button" aria-label="Close dialog">&times;</button>
       </div>
       <div class="modal-body">
         <div class="modal-asin-bar">
@@ -722,46 +884,44 @@
           <span class="pill-badge pill-danger" id="modalIssueType">Issue</span>
         </div>
         <p class="modal-instruction" id="modalInstruction">Details reported for this listing:</p>
-        <div class="error-list" id="modalErrorList">
-          <!-- Dynamic errors -->
-        </div>
+        <div class="error-list" id="modalErrorList"></div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" id="closeModalActionBtn">Dismiss</button>
-        <button class="btn btn-primary" id="resubmitAsinBtn">Fix & Re-Submit ASIN</button>
+        <button class="btn btn-secondary" id="closeModalActionBtn" type="button">Dismiss</button>
+        <button class="btn btn-primary" id="resubmitAsinBtn" type="button">Fix &amp; Re-Submit ASIN</button>
       </div>
     </div>
   </div>
 
   <!-- Dedicated SKU & ASIN File Upload Modal -->
   <div class="modal-overlay" id="skuAsinUploadModal" role="dialog" aria-modal="true" aria-labelledby="skuAsinModalTitle" aria-hidden="true">
-    <div class="modal-content" style="max-width: 560px;">
+    <div class="modal-content modal-content-sm">
       <div class="modal-header">
         <h3 class="modal-title" id="skuAsinModalTitle">Import catalog identifiers</h3>
-        <button class="modal-close" id="closeSkuAsinModalBtn" aria-label="Close dialog">&times;</button>
+        <button class="modal-close" id="closeSkuAsinModalBtn" type="button" aria-label="Close dialog">&times;</button>
       </div>
       <div class="modal-body">
-        <div class="status-callout info" style="margin-bottom: 16px;">
+        <div class="status-callout info">
           Import rows must include both a valid ASIN and seller SKU. Existing catalog details are preserved for matching ASINs.
         </div>
 
-        <div class="file-drop-area" id="skuAsinDropArea" role="button" tabindex="0" aria-label="Choose a CSV, TSV, or TXT file" style="padding: 24px 16px; cursor: pointer;">
-          <p style="margin: 6px 0;"><strong>Choose or drop a file</strong> (.csv, .tsv, or .txt)</p>
+        <div class="file-drop-area" id="skuAsinDropArea" role="button" tabindex="0" aria-label="Choose a CSV, TSV, or TXT file">
+          <p><strong>Choose or drop a file</strong> (.csv, .tsv, or .txt)</p>
           <small>Format: <code>sku,asin</code> or <code>asin,sku</code></small>
           <input type="file" id="skuAsinFileInput" accept=".csv,.txt,.tsv" aria-label="Choose a CSV, TSV, or TXT file" style="display: none;">
         </div>
 
-        <div id="skuAsinFileInfo" class="file-info-bar" style="display: none; margin: 12px 0;">
-          <span id="skuAsinFileName" style="font-weight: 600;">file.csv</span>
-          <span class="badge-ready" style="font-size: 11px;">File Ready</span>
+        <div id="skuAsinFileInfo" class="file-info-bar" style="display: none;">
+          <span id="skuAsinFileName">file.csv</span>
+          <span class="badge-ready">File Ready</span>
         </div>
 
-        <div style="margin: 14px 0 6px;">
+        <div class="form-group">
           <label class="form-label" for="skuAsinPasteText">Or paste SKU and ASIN rows:</label>
-          <textarea id="skuAsinPasteText" class="form-input" rows="4" style="font-family: monospace; font-size: 12px;" placeholder="sku,asin"></textarea>
+          <textarea id="skuAsinPasteText" class="form-input font-mono-input" rows="4" placeholder="sku,asin"></textarea>
         </div>
 
-        <div class="download-tip" style="margin-top: 10px; font-size: 12px;">
+        <div class="download-tip">
           Download an empty template:
           <a href="/api/download-sku-asin-template" download class="link">
             Download 2-column template (sku, asin)
@@ -769,16 +929,50 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" id="cancelSkuAsinModalBtn">Cancel</button>
-        <button class="btn btn-primary" id="submitSkuAsinBtn">
-            Import listings
-        </button>
+        <button class="btn btn-secondary" id="cancelSkuAsinModalBtn" type="button">Cancel</button>
+        <button class="btn btn-primary" id="submitSkuAsinBtn" type="button">Import listings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Action Confirmation Modal (Replaces native window.confirm) -->
+  <div class="modal-overlay" id="confirmActionModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" aria-hidden="true">
+    <div class="modal-content modal-content-sm">
+      <div class="modal-header">
+        <h3 class="modal-title" id="confirmModalTitle">Confirm action</h3>
+        <button class="modal-close" id="closeConfirmModalBtn" type="button" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-summary" id="confirmModalMessage"></p>
+        <div class="confirm-meta-grid" id="confirmModalMeta"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="cancelConfirmBtn" type="button">Cancel</button>
+        <button class="btn btn-primary btn-gold-accent" id="acceptConfirmBtn" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Extra Folders Not On Dashboard Modal -->
+  <div class="modal-overlay" id="extraFoldersModal" role="dialog" aria-modal="true" aria-labelledby="extraFoldersTitle" aria-hidden="true">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 class="modal-title" id="extraFoldersTitle">Extra ASIN folders in directory</h3>
+        <button class="modal-close" id="closeExtraFoldersBtn" type="button" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-instruction" id="extraFoldersDesc">These ASIN folders exist in your selected directory, but are not yet in your dashboard catalog.</p>
+        <div class="extra-asins-list" id="extraAsinsList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="dismissExtraFoldersBtn" type="button">Close</button>
+        <button class="btn btn-primary btn-gold-accent" id="importExtraFoldersBtn" type="button">Add All to Dashboard</button>
       </div>
     </div>
   </div>
 
   <!-- Toast Notification Container -->
-  <div id="toastContainer" style="position: fixed; bottom: 24px; right: 24px; z-index: 99999; display: flex; flex-direction: column; gap: 10px; pointer-events: none;"></div>
+  <div id="toastContainer"></div>
 
   <!-- Scripts -->
   <script src="app.js"></script>

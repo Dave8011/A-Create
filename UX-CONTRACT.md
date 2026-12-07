@@ -25,7 +25,7 @@
 - Runtime design-system/token source: `public/style.css` root variables.
 - Mapping/export/adapters: `DESIGN.md` mirrors the root variables; no generated adapter.
 - Token drift gate: Compare root variables with `DESIGN.md` during UI changes.
-- Supported themes: Off-white workspace with a near-black navigation rail, restrained navy gradient actions, and a green-pearl success surface.
+- Supported themes: Royal black navigation rail and terminal, royal blue gradient actions, azure-blue mist sync panels, and gold-and-white gradient live/featured surfaces on a bright ice-pearl workspace.
 - Design-context owner/review policy: Update the guide and CSS together for durable system changes.
 
 ## Canonical UI Map
@@ -33,29 +33,29 @@
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
 | Table Selection | `public/app.js` catalog table | This contract | Current page | Keyboard and browser interaction |
+| Folder Sync & Flagging | `public/app.js` + `/api/check-folder-status` | This contract | Browser folder (`webkitdirectory`) or host directory | Sync check and missing-ASIN flagging |
 | Select/Listbox | Native `<select>` controls in `public/index.html` | Browser + this contract | Native | Keyboard and browser interaction |
 | Date | Not used | N/A | N/A | N/A |
 | Form | Native forms in `public/index.html`, handlers in `public/app.js` | API behavior | Settings / import | Browser interaction and API response |
-| Scrollbar | `public/style.css` | `DESIGN.md` | Horizontal table overflow | Computed styles and narrow viewport |
-| Toast | `showToast` in `public/app.js` | This contract | Success / warning / info / error | Live-region behavior |
-| CRUD | Import, clear, audit, and publish handlers | `server.js` endpoints | Catalog operations | API/browser flow; clear requires confirmation |
+| Scrollbar | `public/style.css` | `DESIGN.md` | Horizontal table overflow on tablet | Computed styles and narrow viewport |
+| Toast | `showToast` in `public/app.js` | This contract | Success / info / error | Live-region behavior |
+| Confirmation Dialog | `showConfirmDialog` in `public/app.js` | `#confirmActionModal` | Action summary + metadata grid | Keyboard Escape/Tab and click confirmation |
+| CRUD | Import, clear, audit, folder sync, and publish handlers | `server.js` endpoints | Catalog operations | API/browser flow; clear and publish require confirmation |
 
 ## Component behavior
 
 | Component | Default | Hover | Focus | Active | Disabled | Busy | Error |
 |---|---|---|---|---|---|---|---|
-| Button | Consistent 40px control with intent-based color | Subtle surface change | Visible navy-blue outline | Pressed surface | Legible and inactive | Stable label area | Persistent callout or toast |
-| Icon button | Not used for primary actions | N/A | Visible navy-blue outline | N/A | N/A | N/A | N/A |
-| Input | White, labeled | Border strengthens | Visible navy-blue outline | N/A | Legible and inactive | N/A | Text callout |
-| Secret input | Masked, not stored in browser | Border strengthens | Visible navy-blue outline | N/A | N/A | N/A | Server response in callout |
-| Search | Clear label and debounced filtering | Border strengthens | Visible navy-blue outline | N/A | N/A | Results count updates | No-results state with reset action |
-| Textarea | Native resize behavior unless explicitly constrained | Border strengthens | Visible navy-blue outline | N/A | N/A | N/A | Text callout |
+| Button | Consistent 36–40px control with royal gradient intent | Elevated lift + hover sheen | Visible royal-blue outline | Pressed scale | Legible and inactive | Stable label + spinner | Persistent callout or toast |
+| Input | White, labeled | Border strengthens | Visible royal-blue outline | N/A | Legible and inactive | N/A | Text callout |
+| Secret input | Masked, not stored in browser | Border strengthens | Visible royal-blue outline | N/A | N/A | N/A | Server response in callout |
+| Search | Clear label and debounced filtering | Border strengthens | Visible royal-blue outline | N/A | N/A | Results count updates | No-results state with reset action |
 | Table/list | Current catalog page | Row tint | Native keyboard focus | Checkbox selection | N/A | Separate refresh state | Empty, stale, load error, or no results |
 
 ## Dataset navigation
 
 - Admin tables: Catalog listings.
-- Exploratory lists: None.
+- Exploratory lists: Extra folder ASINs modal (`#extraFoldersModal`).
 - URL state: Search, filters, page, and selection are transient in this single-page app.
 - Page size: 50.
 - Empty/no-results/error/loading treatment: Loading is named, empty data offers settings/import guidance, no-results offers filter reset, API failure offers retry, and stale cached data is labeled.
@@ -67,7 +67,8 @@
 | Operation | Trigger | Pending | Success destination | Success feedback | Failure recovery | Focus outcome | Source ref |
 |---|---|---|---|---|---|---|---|
 | Search | Search input | Debounced local filter | Same table | Result count | Clear search | Keep search input focus | `public/app.js` |
-| Bulk action | Push selected / catalog update | Queue progress | Queue tab | API job result | Keep queue details and report failures | Queue heading or progress | `/api/start-bulk-batch`, `/api/batch-status` |
+| Folder Sync | Select A+ Folder / Sync & Check All | Animated scanner bar | Catalog sync summary + table flags | Ready / Incomplete / Flagged counts | Report missing folder or guide folder selection | Sync summary | `public/app.js`, `/api/check-folder-status` |
+| Bulk action | Publish All Ready / Push selected / Publish full catalog | Confirmation modal -> Queue progress | Queue tab | API job result | Keep queue details and report failures; Retry Failed shortcut | Queue heading or progress | `/api/publish-asin`, `/api/start-bulk-batch`, `/api/batch-status` |
 | Upload | Import listings | Disabled submit button | Catalog tab | Imported count | Keep form values and show error | Import action | `/api/upload-sku-asin` |
 | Clear catalog | Clear action + confirmation | Wait for API response | Empty catalog | Explicit success message | Preserve current data and show error | Catalog heading | `/api/clear-listings` |
 | Audit | Audit selected / row | Per-ASIN status | Same table | Verified live result or unavailable/error | Keep prior status when verification fails | Audit trigger | `/api/audit-asin` |
@@ -77,56 +78,23 @@
 - Route document title policy: Keep a descriptive product title.
 - Route error / 403 page behavior: API failure is shown inline or by toast; do not convert failure into empty or offline status.
 - Breadcrumb/tab/route-state policy: Four workspace destinations with a single active destination and a matching page title.
-- Sidebar/drawer/bottom-sheet transformation: Desktop near-black sidebar; horizontal destination strip on narrow screens.
-- Motion policy: Short transitions and one-shot entrance cues; no ambient decoration; honor `prefers-reduced-motion`.
-- Responsive table strategy: Horizontal scrolling below the table's natural width; do not hide required columns.
+- Sidebar/drawer/bottom-sheet transformation: Desktop royal-black sidebar; sticky compact top bar with 4-destination grid on mobile.
+- Motion policy: Short transitions, button hover sheen, and scanner feedback; honor `prefers-reduced-motion`.
+- Responsive table strategy: Horizontal scrolling on intermediate screens; responsive labeled card layout at `<= 768px` keeping all columns and action buttons directly reachable.
 - Truncation/full-value access: Product titles use a title attribute; identifiers remain monospaced and readable.
-- Focus restoration and sticky-obstruction policy: Return focus to the triggering control when closing overlays where practical.
+- Focus restoration and sticky-obstruction policy: Return focus to the triggering control when closing overlays.
 
 ## Overlays and feedback
 
-- Dialog primitive: Existing modal overlay implementation.
-- Destructive confirmation levels: Confirm before clearing catalog; publication confirmation names the item count.
-- Toast placement/duration/deduplication: One bottom-right live region, short plain-text messages.
-- Alert/banner scope and persistence: Connection and upload failures remain in the owning settings/form area.
-- Tooltip delay/dismissal: Native title only for supplemental short labels.
-- Unsaved-changes behavior: No in-app navigation guard currently; settings are submitted explicitly.
+- Dialog primitive: Accessible modal overlay implementation with focus trapping.
+- Destructive confirmation levels: Custom confirmation modal before clearing catalog or publishing single/bulk listings.
+- Toast placement/duration/deduplication: One bottom-right live region (full-width bottom on mobile), short plain-text messages.
+- Alert/banner scope and persistence: Connection, folder-flag, and upload feedback remain in the owning panel.
 - Layer/z-index contract: Dialog above page; toasts above dialogs.
-
-## Async and resilience
-
-- Mutation default: Pessimistic for API-backed actions; queue progress is server-reported.
-- Idempotency and duplicate-submit policy: Disable the active action while submitting.
-- Auto-save/draft recovery: Non-secret connection preferences may persist in local storage; secrets do not.
-- Offline/read-stale/write behavior: Show labeled cached catalog after a failed refresh; do not let cached data replace a successful empty response.
-- Retry/backoff/timeout behavior: User-triggered catalog refresh/retry; queue status polling during a running job.
-- Version conflict and multi-tab behavior: Not defined by the API.
-- Session expiry/re-authentication: No app session flow documented.
-- Long-running progress and return path: Queue reports processed, successful, failed, and server status.
-- Stale-request cancellation/invalidation and pending-state ownership: Catalog server response is canonical; refresh overwrites local cache.
-- Dialog/form preservation and retry after mutation failure: Keep entered settings and report API errors.
-
-## Validation
-
-- Schema/validation layer: API endpoint validation and client-side asset preflight.
-- Trigger timing: On explicit preflight or form action.
-- Error summary/inline policy: Show per-slide state or form callout.
-- Server error mapping: Display safe plain-text API messages.
-- Sensitive-value handling: Secrets remain in server configuration; do not write secrets to local/session storage or logs.
-- `noValidate`, first-invalid focus, duplicate-submit prevention, unsaved changes, and submit recovery: Native validation; disable pending controls and retain non-sensitive field values.
-
-## Permission and clipboard
-
-- Permission UI strategy: Show endpoint access errors in the owning panel.
-- Clipboard copy policy: No clipboard behavior.
-- Disabled-state explanation: Explain selection/connection prerequisites in visible text.
 
 ## Verification
 
-- Required static commands: `node --check public/app.js`, `node --check server.js`.
-- Browser/device/locale/theme matrix: Chromium desktop and narrow viewport; English; off-white, near-black, navy, and green-pearl palette.
+- Required static commands: `node --check public/app.js`, `node --check server.js`, `node --check spapi_client.js`.
+- Browser/device/locale/theme matrix: Chromium desktop (`1440x900`) and mobile (`390x844`); English; royal-black, royal-blue, azure-mist, and gold-and-white palette.
 - Accessibility checks: Keyboard focus, labels, status announcements, reduced motion.
-- Canonical sibling flow used for comparison: Catalog row audit and selected audit.
-- Project audit command/result: Not configured.
-- CRUD full-flow evidence: Import, catalog refresh, clear confirmation, and queue start should be exercised without invoking live publication during UI verification.
-- Failure-path evidence: API unavailable and asset missing states should remain distinguishable from verified failures/success.
+- CRUD full-flow evidence: Import, folder sync & flagging, clear confirmation, and queue validation exercised in sandbox/test mode.

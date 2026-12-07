@@ -1,10 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#263c60"/>
-      <stop offset="1" stop-color="#355780"/>
+    <linearGradient id="royalBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="48%" stop-color="#112764"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="goldBorder" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8dc"/>
+      <stop offset="35%" stop-color="#f5d061"/>
+      <stop offset="70%" stop-color="#d4af37"/>
+      <stop offset="100%" stop-color="#9e7315"/>
+    </linearGradient>
+    <linearGradient id="whitePearl" x1="16" y1="16" x2="36" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dce8ff"/>
+    </linearGradient>
+    <linearGradient id="goldPlus" x1="37" y1="19" x2="53" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffbeb"/>
+      <stop offset="45%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#d99f1c"/>
+    </linearGradient>
+    <linearGradient id="topSheen" x1="10" y1="6" x2="54" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#navy)" stroke="#1b2b48" stroke-width="2"/>
-  <text x="32" y="42" fill="#ffffff" font-family="Arial, sans-serif" font-size="28" font-weight="700" text-anchor="middle">A+</text>
+
+  <rect x="2.5" y="2.5" width="59" height="59" rx="15" fill="url(#royalBg)" stroke="url(#goldBorder)" stroke-width="2.5"/>
+  <path d="M6 17C6 10.925 10.925 6 17 6H47C53.075 6 58 10.925 58 17V24C44 20 20 20 6 26V17Z" fill="url(#topSheen)"/>
+
+  <!-- Bold Geometric A -->
+  <path d="M24.2 18.5H29.6L39.6 46H33.8L31.7 39.8H21.9L19.8 46H14.2L24.2 18.5ZM23.4 35.1H30.2L26.8 25.1L23.4 35.1Z" fill="url(#whitePearl)"/>
+
+  <!-- Royal Gold Plus -->
+  <path d="M43 20.5H47.6V26.2H53.3V30.8H47.6V36.5H43V30.8H37.3V26.2H43V20.5Z" fill="url(#goldPlus)"/>
+
+  <!-- Subtle Diamond Spark -->
+  <path d="M49.5 11.5L50.5 14L53 15L50.5 16L49.5 18.5L48.5 16L46 15L48.5 14L49.5 11.5Z" fill="#fde68a"/>
 </svg>
