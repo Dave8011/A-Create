@@ -139,6 +139,21 @@ function resolveConfirmDialog(accepted) {
   if (resolver) resolver(Boolean(accepted));
 }
 
+function syncStatusFilterInputsState() {
+  const toggleEl = document.getElementById('cfgDbEnabledOnly');
+  const colEl = document.getElementById('cfgDbStatusCol');
+  const valEl = document.getElementById('cfgDbStatusVal');
+  if (!toggleEl || !colEl || !valEl) return;
+
+  const active = toggleEl.checked;
+  if (active) {
+    if (!colEl.value.trim()) colEl.value = 'disabled';
+    if (valEl.value.trim() === '') valEl.value = '0';
+  }
+  colEl.disabled = !active;
+  valEl.disabled = !active;
+}
+
 function saveCredentialsToStorage() {
   try {
     localStorage.removeItem(STORAGE_KEYS.SPAPI);
@@ -154,6 +169,12 @@ function saveCredentialsToStorage() {
     const marketplaceVal = document.getElementById('cfgDbMarketplaceVal')?.value?.trim();
     const categoryCol = document.getElementById('cfgDbCategoryCol')?.value?.trim();
     const categoryVal = document.getElementById('cfgDbCategoryVal')?.value?.trim();
+    const statusColEl = document.getElementById('cfgDbStatusCol');
+    const statusValEl = document.getElementById('cfgDbStatusVal');
+    const enabledOnlyEl = document.getElementById('cfgDbEnabledOnly');
+    const statusCol = statusColEl ? statusColEl.value.trim() : prevDb.statusCol;
+    const statusVal = statusValEl ? statusValEl.value.trim() : prevDb.statusVal;
+    const enabledOnly = enabledOnlyEl ? enabledOnlyEl.checked : (prevDb.enabledOnly !== false);
     const amzJoinKey = document.getElementById('cfgDbAmzJoinKey')?.value?.trim();
     const prodJoinKey = document.getElementById('cfgDbProdJoinKey')?.value?.trim();
 
@@ -168,6 +189,9 @@ function saveCredentialsToStorage() {
       marketplaceVal: (marketplaceVal !== undefined && marketplaceVal !== '') ? marketplaceVal : (prevDb.marketplaceVal || ''),
       categoryCol: (categoryCol !== undefined && categoryCol !== '') ? categoryCol : (prevDb.categoryCol || ''),
       categoryVal: (categoryVal !== undefined && categoryVal !== '') ? categoryVal : (prevDb.categoryVal || ''),
+      statusCol: statusCol !== undefined ? statusCol : (prevDb.statusCol ?? 'disabled'),
+      statusVal: statusVal !== undefined ? statusVal : (prevDb.statusVal ?? '0'),
+      enabledOnly: Boolean(enabledOnly),
       amzJoinKey: (amzJoinKey !== undefined && amzJoinKey !== '') ? amzJoinKey : (prevDb.amzJoinKey || ''),
       prodJoinKey: (prodJoinKey !== undefined && prodJoinKey !== '') ? prodJoinKey : (prevDb.prodJoinKey || '')
     };
@@ -205,9 +229,13 @@ function restoreCredentialsFromStorage() {
       if (db.marketplaceVal && document.getElementById('cfgDbMarketplaceVal')) document.getElementById('cfgDbMarketplaceVal').value = db.marketplaceVal;
       if (db.categoryCol && document.getElementById('cfgDbCategoryCol')) document.getElementById('cfgDbCategoryCol').value = db.categoryCol;
       if (db.categoryVal && document.getElementById('cfgDbCategoryVal')) document.getElementById('cfgDbCategoryVal').value = db.categoryVal;
+      if (Object.hasOwn(db, 'statusCol') && document.getElementById('cfgDbStatusCol')) document.getElementById('cfgDbStatusCol').value = db.statusCol || '';
+      if (Object.hasOwn(db, 'statusVal') && document.getElementById('cfgDbStatusVal')) document.getElementById('cfgDbStatusVal').value = db.statusVal ?? '';
+      if (Object.hasOwn(db, 'enabledOnly') && document.getElementById('cfgDbEnabledOnly')) document.getElementById('cfgDbEnabledOnly').checked = Boolean(db.enabledOnly);
       if (db.amzJoinKey && document.getElementById('cfgDbAmzJoinKey')) document.getElementById('cfgDbAmzJoinKey').value = db.amzJoinKey;
       if (db.prodJoinKey && document.getElementById('cfgDbProdJoinKey')) document.getElementById('cfgDbProdJoinKey').value = db.prodJoinKey;
     }
+    syncStatusFilterInputsState();
 
     const savedGraphicsDir = localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR) || '';
     syncFolderPathInputs(savedGraphicsDir);
@@ -2803,6 +2831,17 @@ async function fetchDbConfig() {
     if (!document.getElementById('cfgDbMarketplaceVal').value && data.marketplaceVal) document.getElementById('cfgDbMarketplaceVal').value = data.marketplaceVal;
     if (!document.getElementById('cfgDbCategoryCol').value && data.categoryCol) document.getElementById('cfgDbCategoryCol').value = data.categoryCol;
     if (!document.getElementById('cfgDbCategoryVal').value && data.categoryVal) document.getElementById('cfgDbCategoryVal').value = data.categoryVal;
+    const statusColEl = document.getElementById('cfgDbStatusCol');
+    const statusValEl = document.getElementById('cfgDbStatusVal');
+    const enabledOnlyEl = document.getElementById('cfgDbEnabledOnly');
+    if (statusColEl && !statusColEl.value && data.statusCol !== undefined) statusColEl.value = data.statusCol;
+    if (statusValEl && statusValEl.value === '' && data.statusVal !== undefined) statusValEl.value = data.statusVal;
+    let storedDb = {};
+    try { storedDb = JSON.parse(localStorage.getItem(STORAGE_KEYS.DB) || '{}'); } catch (_) {}
+    if (enabledOnlyEl && !Object.hasOwn(storedDb, 'enabledOnly') && data.enabledOnly !== undefined) {
+      enabledOnlyEl.checked = Boolean(data.enabledOnly);
+    }
+    syncStatusFilterInputsState();
     if (!document.getElementById('cfgDbAmzJoinKey').value && (data.amzJoinKey || data.joinKey)) document.getElementById('cfgDbAmzJoinKey').value = data.amzJoinKey || data.joinKey;
     if (!document.getElementById('cfgDbProdJoinKey').value && data.prodJoinKey) document.getElementById('cfgDbProdJoinKey').value = data.prodJoinKey;
 
@@ -2915,37 +2954,43 @@ function renderDiscoveredTables(tables) {
   }
 }
 
+function readDbFormPayload() {
+  const selAmz = document.getElementById('selDbAmazonTable');
+  const selProd = document.getElementById('selDbProductsTable');
+  const amazonTable = (selAmz && selAmz.value) ? selAmz.value.trim() : document.getElementById('cfgDbAmazonTable').value.trim();
+  const productsTable = (selProd && selProd.value) ? selProd.value.trim() : document.getElementById('cfgDbProductsTable').value.trim();
+
+  return {
+    host: document.getElementById('cfgDbHost').value.trim(),
+    port: document.getElementById('cfgDbPort').value.trim(),
+    user: document.getElementById('cfgDbUser').value.trim(),
+    password: document.getElementById('cfgDbPassword').value,
+    database: document.getElementById('cfgDbName').value.trim(),
+    amazonTable,
+    marketplaceCol: document.getElementById('cfgDbMarketplaceCol').value.trim(),
+    marketplaceVal: document.getElementById('cfgDbMarketplaceVal').value.trim(),
+    productsTable,
+    categoryCol: document.getElementById('cfgDbCategoryCol').value.trim(),
+    categoryVal: document.getElementById('cfgDbCategoryVal').value.trim(),
+    statusCol: document.getElementById('cfgDbStatusCol')?.value?.trim() || '',
+    statusVal: document.getElementById('cfgDbStatusVal')?.value?.trim() || '',
+    enabledOnly: document.getElementById('cfgDbEnabledOnly')?.checked !== false,
+    amzJoinKey: document.getElementById('cfgDbAmzJoinKey').value.trim(),
+    prodJoinKey: document.getElementById('cfgDbProdJoinKey').value.trim()
+  };
+}
+
 function initSettings() {
   document.getElementById('dbSettingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const host = document.getElementById('cfgDbHost').value.trim();
-    const port = document.getElementById('cfgDbPort').value.trim();
-    const user = document.getElementById('cfgDbUser').value.trim();
-    const password = document.getElementById('cfgDbPassword').value;
-    const database = document.getElementById('cfgDbName').value.trim();
-
-    const selAmz = document.getElementById('selDbAmazonTable');
-    const selProd = document.getElementById('selDbProductsTable');
-    const amazonTable = (selAmz && selAmz.value) ? selAmz.value.trim() : document.getElementById('cfgDbAmazonTable').value.trim();
-    const productsTable = (selProd && selProd.value) ? selProd.value.trim() : document.getElementById('cfgDbProductsTable').value.trim();
-
-    const marketplaceCol = document.getElementById('cfgDbMarketplaceCol').value.trim();
-    const marketplaceVal = document.getElementById('cfgDbMarketplaceVal').value.trim();
-    const categoryCol = document.getElementById('cfgDbCategoryCol').value.trim();
-    const categoryVal = document.getElementById('cfgDbCategoryVal').value.trim();
-    const amzJoinKey = document.getElementById('cfgDbAmzJoinKey').value.trim();
-    const prodJoinKey = document.getElementById('cfgDbProdJoinKey').value.trim();
+    saveCredentialsToStorage();
+    const dbPayload = readDbFormPayload();
 
     try {
       const res = await fetch('/api/db-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          host, port, user, password, database,
-          amazonTable, marketplaceCol, marketplaceVal,
-          productsTable, categoryCol, categoryVal,
-          amzJoinKey, prodJoinKey
-        })
+        body: JSON.stringify(dbPayload)
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message || `Save failed (${res.status})`);
@@ -2995,51 +3040,32 @@ function initSettings() {
   document.getElementById('syncOmsDbBtn').addEventListener('click', async () => {
     const syncBtn = document.getElementById('syncOmsDbBtn');
     const originalLabel = syncBtn.textContent;
+    const dbPayload = readDbFormPayload();
 
-    const host = document.getElementById('cfgDbHost').value.trim();
-    const port = document.getElementById('cfgDbPort').value.trim();
-    const user = document.getElementById('cfgDbUser').value.trim();
-    const password = document.getElementById('cfgDbPassword').value;
-    const database = document.getElementById('cfgDbName').value.trim();
-
-    const selAmz = document.getElementById('selDbAmazonTable');
-    const selProd = document.getElementById('selDbProductsTable');
-    const amazonTable = (selAmz && selAmz.value) ? selAmz.value.trim() : document.getElementById('cfgDbAmazonTable').value.trim();
-    const productsTable = (selProd && selProd.value) ? selProd.value.trim() : document.getElementById('cfgDbProductsTable').value.trim();
-
-    if (!amazonTable || !productsTable) {
+    if (!dbPayload.amazonTable || !dbPayload.productsTable) {
       showDbCallout('Please select both your Amazon listing table and Products master table before fetching.', 'error');
       return;
     }
 
-    const marketplaceCol = document.getElementById('cfgDbMarketplaceCol').value.trim();
-    const marketplaceVal = document.getElementById('cfgDbMarketplaceVal').value.trim();
-    const categoryCol = document.getElementById('cfgDbCategoryCol').value.trim();
-    const categoryVal = document.getElementById('cfgDbCategoryVal').value.trim();
-    const amzJoinKey = document.getElementById('cfgDbAmzJoinKey').value.trim();
-    const prodJoinKey = document.getElementById('cfgDbProdJoinKey').value.trim();
-
     syncBtn.textContent = 'Loading listings…';
     syncBtn.disabled = true;
-    showDbCallout(`Connecting to database and running query on ${amazonTable}...`, 'info');
+    showDbCallout(`Connecting to database and running query on ${dbPayload.amazonTable}...`, 'info');
 
     try {
       const startTime = performance.now();
       const res = await fetch('/api/sync-db', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          host, port, user, password, database,
-          amazonTable, marketplaceCol, marketplaceVal,
-          productsTable, categoryCol, categoryVal,
-          amzJoinKey, prodJoinKey
-        })
+        body: JSON.stringify(dbPayload)
       });
       const data = await res.json();
       const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
 
       if (res.ok && data.success && Array.isArray(data.items)) {
-        showDbCallout(`Loaded ${data.items.length} listings in ${elapsed}s.`, 'success');
+        const activeFilter = data.queryInfo?.statusFilter && data.queryInfo.statusFilter !== 'None'
+          ? ` (${data.queryInfo.statusFilter})`
+          : '';
+        showDbCallout(`Loaded ${data.items.length} listings${activeFilter} in ${elapsed}s.`, 'success');
         state.allListings = data.items;
         state.loadedItems = data.items;
         state.selectedAsins.clear();
@@ -3069,10 +3095,17 @@ function initSettings() {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', saveCredentialsToStorage);
   });
-  ['cfgDbHost', 'cfgDbPort', 'cfgDbUser', 'cfgDbPassword', 'cfgDbName', 'cfgDbAmazonTable', 'cfgDbProductsTable', 'cfgDbMarketplaceCol', 'cfgDbMarketplaceVal', 'cfgDbCategoryCol', 'cfgDbCategoryVal', 'cfgDbAmzJoinKey', 'cfgDbProdJoinKey'].forEach(id => {
+  ['cfgDbHost', 'cfgDbPort', 'cfgDbUser', 'cfgDbPassword', 'cfgDbName', 'cfgDbAmazonTable', 'cfgDbProductsTable', 'cfgDbMarketplaceCol', 'cfgDbMarketplaceVal', 'cfgDbCategoryCol', 'cfgDbCategoryVal', 'cfgDbStatusCol', 'cfgDbStatusVal', 'cfgDbAmzJoinKey', 'cfgDbProdJoinKey'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', saveCredentialsToStorage);
   });
+  const enabledOnlyToggle = document.getElementById('cfgDbEnabledOnly');
+  if (enabledOnlyToggle) {
+    enabledOnlyToggle.addEventListener('change', () => {
+      syncStatusFilterInputsState();
+      saveCredentialsToStorage();
+    });
+  }
 
   document.getElementById('settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();

@@ -746,6 +746,28 @@
                   <small class="field-help">Leave blank to auto-detect matching primary key or SKU column.</small>
                 </div>
               </div>
+
+              <div class="form-row">
+                <div class="form-group flex-1">
+                  <label class="form-label" for="cfgDbStatusCol">Enable / Disable Filter Column (Optional)</label>
+                  <div class="filter-pair-row">
+                    <input type="text" id="cfgDbStatusCol" class="form-input" value="" placeholder="Column (e.g. disabled)" title="Column used to distinguish enabled vs disabled products (defaults to disabled)">
+                    <span class="inline-equals">=</span>
+                    <input type="text" id="cfgDbStatusVal" class="form-input" value="" placeholder="Enabled value (e.g. 0)" title="Value for enabled products (0 = enabled, 1 = disabled)" aria-label="Enabled filter value">
+                  </div>
+                  <small class="field-help">Default <code>disabled = 0</code> includes enabled products only and excludes disabled rows marked <code>1</code>.</small>
+                </div>
+                <div class="form-group flex-1">
+                  <span class="form-label">Active Product Filter</span>
+                  <label class="status-filter-toggle" for="cfgDbEnabledOnly">
+                    <input type="checkbox" id="cfgDbEnabledOnly" checked>
+                    <span>
+                      <strong>Only fetch enabled products</strong>
+                      <small>Excludes disabled listings marked <code>1</code> (requires <code>0</code>).</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div class="form-actions">

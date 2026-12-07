@@ -23,6 +23,9 @@ class OmsDatabase {
       marketplaceVal: process.env.DB_MARKETPLACE_VAL || '',
       categoryCol: process.env.DB_CATEGORY_COL || '',
       categoryVal: process.env.DB_CATEGORY_VAL || '',
+      statusCol: process.env.DB_STATUS_COL !== undefined ? process.env.DB_STATUS_COL : 'disabled',
+      statusVal: process.env.DB_STATUS_VAL !== undefined ? process.env.DB_STATUS_VAL : '0',
+      enabledOnly: process.env.DB_ENABLED_ONLY !== undefined ? process.env.DB_ENABLED_ONLY !== 'false' : true,
       amzJoinKey: process.env.DB_AMZ_JOIN_KEY || '',
       prodJoinKey: process.env.DB_PROD_JOIN_KEY || '',
       joinKey: process.env.DB_JOIN_KEY || ''
@@ -43,6 +46,11 @@ class OmsDatabase {
     if (config.marketplaceVal !== undefined) this.currentConfig.marketplaceVal = config.marketplaceVal.trim();
     if (config.categoryCol !== undefined) this.currentConfig.categoryCol = config.categoryCol.trim();
     if (config.categoryVal !== undefined) this.currentConfig.categoryVal = config.categoryVal.trim();
+    if (config.statusCol !== undefined) this.currentConfig.statusCol = String(config.statusCol).trim();
+    if (config.statusVal !== undefined) this.currentConfig.statusVal = String(config.statusVal).trim();
+    if (config.enabledOnly !== undefined) {
+      this.currentConfig.enabledOnly = config.enabledOnly === true || config.enabledOnly === 'true' || config.enabledOnly === 1 || config.enabledOnly === '1';
+    }
     if (config.amzJoinKey !== undefined) this.currentConfig.amzJoinKey = config.amzJoinKey.trim();
     if (config.prodJoinKey !== undefined) this.currentConfig.prodJoinKey = config.prodJoinKey.trim();
     if (config.joinKey !== undefined) this.currentConfig.joinKey = config.joinKey.trim();
@@ -70,6 +78,9 @@ class OmsDatabase {
       marketplaceVal: this.currentConfig.marketplaceVal,
       categoryCol: this.currentConfig.categoryCol,
       categoryVal: this.currentConfig.categoryVal,
+      statusCol: this.currentConfig.statusCol,
+      statusVal: this.currentConfig.statusVal,
+      enabledOnly: this.currentConfig.enabledOnly !== false,
       amzJoinKey: this.currentConfig.amzJoinKey,
       prodJoinKey: this.currentConfig.prodJoinKey,
       joinKey: this.currentConfig.joinKey
@@ -234,14 +245,19 @@ class OmsDatabase {
     const pool = this.getPool();
     const connection = await pool.getConnection();
 
-    const amazonTable = (options.amazonTable || this.currentConfig.amazonTable || '').trim();
-    const productsTable = (options.productsTable || this.currentConfig.productsTable || '').trim();
-    const marketplaceCol = (options.marketplaceCol || this.currentConfig.marketplaceCol || '').trim();
-    const marketplaceVal = (options.marketplaceVal || this.currentConfig.marketplaceVal || '').trim();
-    const categoryCol = (options.categoryCol || this.currentConfig.categoryCol || '').trim();
-    const categoryVal = (options.categoryVal || this.currentConfig.categoryVal || '').trim();
-    const amzJoinKey = (options.amzJoinKey || options.joinKey || this.currentConfig.amzJoinKey || '').trim();
-    const prodJoinKey = (options.prodJoinKey || options.joinKey || this.currentConfig.prodJoinKey || '').trim();
+    const amazonTable = (options.amazonTable !== undefined ? String(options.amazonTable) : (this.currentConfig.amazonTable || '')).trim();
+    const productsTable = (options.productsTable !== undefined ? String(options.productsTable) : (this.currentConfig.productsTable || '')).trim();
+    const marketplaceCol = (options.marketplaceCol !== undefined ? String(options.marketplaceCol) : (this.currentConfig.marketplaceCol || '')).trim();
+    const marketplaceVal = (options.marketplaceVal !== undefined ? String(options.marketplaceVal) : (this.currentConfig.marketplaceVal || '')).trim();
+    const categoryCol = (options.categoryCol !== undefined ? String(options.categoryCol) : (this.currentConfig.categoryCol || '')).trim();
+    const categoryVal = (options.categoryVal !== undefined ? String(options.categoryVal) : (this.currentConfig.categoryVal || '')).trim();
+    const enabledOnly = options.enabledOnly !== undefined
+      ? (options.enabledOnly === true || options.enabledOnly === 'true' || options.enabledOnly === 1 || options.enabledOnly === '1')
+      : (this.currentConfig.enabledOnly !== false);
+    const statusCol = (options.statusCol !== undefined ? String(options.statusCol) : (this.currentConfig.statusCol || '')).trim();
+    const statusVal = (options.statusVal !== undefined ? String(options.statusVal) : (this.currentConfig.statusVal || '')).trim();
+    const amzJoinKey = (options.amzJoinKey !== undefined ? String(options.amzJoinKey) : (options.joinKey || this.currentConfig.amzJoinKey || '')).trim();
+    const prodJoinKey = (options.prodJoinKey !== undefined ? String(options.prodJoinKey) : (options.joinKey || this.currentConfig.prodJoinKey || '')).trim();
 
     if (!amazonTable || !productsTable) {
       throw new Error('Please select both your Amazon listing table and Products master table.');
@@ -343,6 +359,40 @@ class OmsDatabase {
         }
       }
 
+      // Check enabled/disabled filter (e.g. disabled = 0 excludes disabled rows marked 1)
+      let statusFilterSummary = 'None';
+      if (enabledOnly && statusCol && statusVal !== '') {
+        let targetAlias = null;
+        let rawCol = statusCol;
+        if (statusCol.includes('.')) {
+          const [prefix, colPart] = statusCol.split('.', 2);
+          rawCol = colPart;
+          if (prefix.toLowerCase() === 'p') targetAlias = 'p';
+          else if (prefix.toLowerCase() === 'a') targetAlias = 'a';
+        }
+
+        let resolvedExpr = null;
+        if (targetAlias === 'p') {
+          const found = prodCols.find(c => c.toLowerCase() === rawCol.toLowerCase());
+          if (found) resolvedExpr = `p.\`${found}\``;
+        } else if (targetAlias === 'a') {
+          const found = amzCols.find(c => c.toLowerCase() === rawCol.toLowerCase());
+          if (found) resolvedExpr = `a.\`${found}\``;
+        } else {
+          const amzFound = amzCols.find(c => c.toLowerCase() === rawCol.toLowerCase());
+          const prodFound = prodCols.find(c => c.toLowerCase() === rawCol.toLowerCase());
+          if (amzFound) resolvedExpr = `a.\`${amzFound}\``;
+          else if (prodFound) resolvedExpr = `p.\`${prodFound}\``;
+        }
+
+        if (resolvedExpr) {
+          const typedVal = /^-?\d+$/.test(statusVal) ? Number(statusVal) : statusVal;
+          whereClauses.push(`${resolvedExpr} = ?`);
+          params.push(typedVal);
+          statusFilterSummary = `${resolvedExpr.replace(/`/g, '')} = ${statusVal}`;
+        }
+      }
+
       const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
       // Efficient SELECT: Avoid Cartesian text explosion
@@ -417,6 +467,8 @@ class OmsDatabase {
           productsSkuCol: actualProdJoinCol,
           marketplaceFilter: marketplaceCol ? `${marketplaceCol} = '${marketplaceVal}'` : 'None',
           categoryFilter: categoryCol ? `${categoryCol} = '${categoryVal}'` : 'None',
+          statusFilter: statusFilterSummary,
+          enabledOnly,
           joinCondition: `${amazonTable}.${actualAmzJoinCol} = ${productsTable}.${actualProdJoinCol}`,
           diagnostics: diagnosticMsg
         }

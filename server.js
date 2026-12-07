@@ -112,15 +112,15 @@ app.post('/api/db-config', (req, res) => {
   const { 
     host, port, user, password, database,
     amazonTable, productsTable, marketplaceCol, marketplaceVal,
-    categoryCol, categoryVal, joinKey,
-    amzJoinKey, prodJoinKey
+    categoryCol, categoryVal, statusCol, statusVal, enabledOnly,
+    joinKey, amzJoinKey, prodJoinKey
   } = req.body;
 
   omsDb.updateConfig({ 
     host, port, user, password, database,
     amazonTable, productsTable, marketplaceCol, marketplaceVal,
-    categoryCol, categoryVal, joinKey,
-    amzJoinKey, prodJoinKey
+    categoryCol, categoryVal, statusCol, statusVal, enabledOnly,
+    joinKey, amzJoinKey, prodJoinKey
   });
 
   // Persist to local .env file
@@ -133,9 +133,9 @@ app.post('/api/db-config', (req, res) => {
       if (val === undefined) return;
       const regex = new RegExp(`^${key}=.*$`, 'm');
       if (regex.test(envContent)) {
-        envContent = envContent.replace(regex, `${key}="${val || ''}"`);
+        envContent = envContent.replace(regex, `${key}="${val !== null && val !== undefined ? val : ''}"`);
       } else {
-        envContent += `\n${key}="${val || ''}"`;
+        envContent += `\n${key}="${val !== null && val !== undefined ? val : ''}"`;
       }
     };
 
@@ -152,6 +152,11 @@ app.post('/api/db-config', (req, res) => {
     updateEnvVar('DB_MARKETPLACE_VAL', marketplaceVal);
     updateEnvVar('DB_CATEGORY_COL', categoryCol);
     updateEnvVar('DB_CATEGORY_VAL', categoryVal);
+    updateEnvVar('DB_STATUS_COL', statusCol);
+    updateEnvVar('DB_STATUS_VAL', statusVal);
+    if (enabledOnly !== undefined) {
+      updateEnvVar('DB_ENABLED_ONLY', (enabledOnly === true || enabledOnly === 'true' || enabledOnly === 1 || enabledOnly === '1') ? 'true' : 'false');
+    }
     updateEnvVar('DB_JOIN_KEY', joinKey || amzJoinKey);
     updateEnvVar('DB_AMZ_JOIN_KEY', amzJoinKey || joinKey);
     updateEnvVar('DB_PROD_JOIN_KEY', prodJoinKey);
@@ -207,9 +212,12 @@ app.post('/api/sync-db', async (req, res) => {
       });
 
       saveListings(mergedItems);
+      const statusNote = result.queryInfo?.statusFilter && result.queryInfo.statusFilter !== 'None'
+        ? ` (active filter: ${result.queryInfo.statusFilter})`
+        : '';
       res.json({
         success: true,
-        message: `Successfully loaded ${mergedItems.length} real listings from ${result.queryInfo.amazonTable} & ${result.queryInfo.productsTable}!`,
+        message: `Successfully loaded ${mergedItems.length} real listings from ${result.queryInfo.amazonTable} & ${result.queryInfo.productsTable}${statusNote}!`,
         count: mergedItems.length,
         items: mergedItems,
         queryInfo: result.queryInfo
