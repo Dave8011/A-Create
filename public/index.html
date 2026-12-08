@@ -166,7 +166,7 @@
                   <span class="royal-badge-tag">BULK SYNC STUDIO</span>
                   <h2 class="hero-card-title">Folder Sync &amp; One-Click Push All</h2>
                 </div>
-                <p class="hero-card-desc">Pick your A+ folder, verify every catalog ASIN, flag missing ones, and publish all ready sets in one click.</p>
+                <p class="hero-card-desc">Pick your A+ folder (<code>A+1..7</code> desktop &amp; <code>MobileA+1..7</code> mobile), flag missing ASINs, and publish in one click.</p>
               </div>
               <span class="pill-badge pill-hero-status" id="folderSyncStateBadge">No folder synced</span>
             </div>
@@ -195,12 +195,12 @@
                   <span>Sync &amp; Check All</span>
                 </button>
 
-                <button id="publishAllReadyBtn" class="btn btn-gold-metallic btn-gold-accent" type="button" title="Publish all matched ASINs with complete 7-slide sets">
+                <button id="publishAllReadyBtn" class="btn btn-gold-metallic btn-gold-accent" type="button" title="Check Amazon & update existing A+ (or create new only where missing)">
                   <svg class="btn-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
                     <path d="M10 3.5V13.5M10 3.5L6.2 7.3M10 3.5L13.8 7.3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M4 13.5V15.5C4 16.05 4.45 16.5 5 16.5H15C15.55 16.5 16 16.05 16 15.5V13.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
                   </svg>
-                  <span>Publish All Ready (<span id="publishAllReadyCount">0</span>)</span>
+                  <span>Update All Ready (<span id="publishAllReadyCount">0</span>)</span>
                 </button>
 
                 <button id="exportFlaggedBtn" class="btn btn-glass-white btn-sm" type="button" hidden title="Download CSV of ASINs missing or incomplete in the selected folder">
@@ -222,7 +222,7 @@
                   <span class="sync-stat-label">Matched &amp; Ready (7/7)</span>
                   <strong class="sync-stat-value" id="syncReadyCount">0</strong>
                 </div>
-                <span class="sync-stat-sub">Click to show ready ASINs</span>
+                <span class="sync-stat-sub" id="syncReadySub">Click to show ready ASINs</span>
               </button>
 
               <button type="button" class="sync-stat-tile tile-incomplete" id="tileFilterIncomplete">
@@ -286,8 +286,11 @@
               <button id="retryFailedBtn" class="btn btn-warning-outline btn-sm" type="button" hidden title="Retry all failed publications">
                 Retry failed (<span id="failedCountBadge">0</span>)
               </button>
-              <button id="batchSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled title="Publish A+ content to selected listings">
-                Push selected (<span id="selectedCount">0</span>)
+              <button id="catalogSyncAmazonBtn" class="btn btn-royal-outline btn-sm" type="button" title="Pull A+ document statuses and live records from Amazon SP-API">
+                Sync Amazon Status
+              </button>
+              <button id="batchSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled title="Update existing A+ (or create new if missing) for selected listings">
+                Update selected (<span id="selectedCount">0</span>)
               </button>
               <button id="auditSelectedBtn" class="btn btn-secondary btn-sm" type="button" disabled title="Check live status for selected listings">
                 Audit selected
@@ -297,6 +300,8 @@
             <div class="filter-pills" role="group" aria-label="Filter listings by status">
               <button class="pill-btn active" data-filter="ALL" type="button">All (<span id="pillAllCount">0</span>)</button>
               <button class="pill-btn pill-filter-ready" data-filter="FOLDER_READY" type="button" id="pillFolderReady" hidden>Ready in folder (<span id="pillFolderReadyCount">0</span>)</button>
+              <button class="pill-btn pill-filter-ready" data-filter="FOLDER_MOBILE_READY" type="button" id="pillFolderMobileReady" hidden>Mobile ready (<span id="pillFolderMobileReadyCount">0</span>)</button>
+              <button class="pill-btn pill-filter-incomplete" data-filter="FOLDER_MOBILE_MISSING" type="button" id="pillFolderMobileMissing" hidden>No mobile (<span id="pillFolderMobileMissingCount">0</span>)</button>
               <button class="pill-btn pill-filter-flagged" data-filter="FOLDER_MISSING" type="button" id="pillFolderMissing" hidden>Flagged missing (<span id="pillFolderMissingCount">0</span>)</button>
               <button class="pill-btn pill-filter-incomplete" data-filter="FOLDER_INCOMPLETE" type="button" id="pillFolderIncomplete" hidden>Incomplete (<span id="pillFolderIncompleteCount">0</span>)</button>
               <button class="pill-btn" data-filter="APPROVED" type="button">Approved</button>
@@ -361,7 +366,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">A+ content modules</h2>
-                  <p class="card-desc">Load the seven image assets for the selected ASIN, then validate the files before publishing.</p>
+                  <p class="card-desc">Load desktop (<code>A+1..7</code>) and mobile (<code>MobileA+1..7</code>) assets for the selected ASIN, then validate before publishing.</p>
                 </div>
                 <div class="preset-selector">
                   <label for="aplusContentTier">A+ tier</label>
@@ -370,7 +375,11 @@
                     <option value="STANDARD">Standard A+</option>
                   </select>
                   <select id="premiumModuleTypeSelect" class="form-input form-input-compact" aria-label="Premium module type">
-                    <option value="PREMIUM_FULL_BACKGROUND_IMAGE" selected>Premium banner image (1464 × 600)</option>
+                    <option value="PREMIUM_FULL_BACKGROUND_IMAGE" selected>Premium banner image (1464 × 600 / 600 × 450)</option>
+                  </select>
+                  <select id="slidePublishMode" class="form-input form-input-compact" aria-label="Publish mode">
+                    <option value="UPDATE" selected>Update existing A+ (create if missing)</option>
+                    <option value="CREATE_NEW">Create brand-new A+ document</option>
                   </select>
                   <label class="inline-check">
                     <input type="checkbox" id="includeBannerHeadline">
@@ -414,103 +423,194 @@
                 </div>
               </div>
 
-              <!-- Slide Upload Slots -->
+              <!-- Slide Upload Slots (Desktop + Mobile) -->
               <div class="slides-grid" id="slidesGrid">
                 <div class="slide-card" data-slide="1">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 1</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone1" role="button" tabindex="0" aria-label="Choose slide 1 image">
-                    <div class="drop-preview" id="preview1">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+1</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone1" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 1 desktop image">
+                        <div class="drop-preview" id="preview1">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 1 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 1 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+1</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone1" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 1 mobile image">
+                        <div class="drop-preview" id="mobilePreview1">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 1 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="2">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 2</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone2" role="button" tabindex="0" aria-label="Choose slide 2 image">
-                    <div class="drop-preview" id="preview2">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+2</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone2" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 2 desktop image">
+                        <div class="drop-preview" id="preview2">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 2 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 2 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+2</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone2" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 2 mobile image">
+                        <div class="drop-preview" id="mobilePreview2">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 2 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="3">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 3</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone3" role="button" tabindex="0" aria-label="Choose slide 3 image">
-                    <div class="drop-preview" id="preview3">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+3</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone3" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 3 desktop image">
+                        <div class="drop-preview" id="preview3">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 3 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 3 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+3</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone3" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 3 mobile image">
+                        <div class="drop-preview" id="mobilePreview3">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 3 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="4">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 4</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone4" role="button" tabindex="0" aria-label="Choose slide 4 image">
-                    <div class="drop-preview" id="preview4">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+4</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone4" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 4 desktop image">
+                        <div class="drop-preview" id="preview4">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 4 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 4 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+4</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone4" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 4 mobile image">
+                        <div class="drop-preview" id="mobilePreview4">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 4 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="5">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 5</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone5" role="button" tabindex="0" aria-label="Choose slide 5 image">
-                    <div class="drop-preview" id="preview5">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+5</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone5" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 5 desktop image">
+                        <div class="drop-preview" id="preview5">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 5 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 5 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+5</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone5" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 5 mobile image">
+                        <div class="drop-preview" id="mobilePreview5">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 5 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="6">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 6</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone6" role="button" tabindex="0" aria-label="Choose slide 6 image">
-                    <div class="drop-preview" id="preview6">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+6</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone6" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 6 desktop image">
+                        <div class="drop-preview" id="preview6">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 6 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 6 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+6</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone6" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 6 mobile image">
+                        <div class="drop-preview" id="mobilePreview6">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 6 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="slide-card" data-slide="7">
                   <div class="slide-card-header">
                     <span class="slide-num">Slide 7</span>
-                    <span class="slide-type-tag">Image asset</span>
-                    <span class="slide-dim">1464 × 600 px</span>
+                    <span class="slide-type-tag">Desktop + Mobile</span>
                   </div>
-                  <div class="slide-dropzone" id="dropzone7" role="button" tabindex="0" aria-label="Choose slide 7 image">
-                    <div class="drop-preview" id="preview7">
-                      <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                  <div class="slide-variant-stack">
+                    <div class="slide-variant-block">
+                      <div class="slide-variant-head"><span>Desktop (<code>A+7</code>)</span><span class="slide-dim">1464 × 600 px</span></div>
+                      <div class="slide-dropzone" id="dropzone7" data-variant="desktop" role="button" tabindex="0" aria-label="Choose slide 7 desktop image">
+                        <div class="drop-preview" id="preview7">
+                          <div class="drop-placeholder"><p><strong>No image selected</strong></p><small>Choose a file or drop it here</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 7 desktop image">
+                      </div>
                     </div>
-                    <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 7 image">
+                    <div class="slide-variant-block slide-variant-mobile">
+                      <div class="slide-variant-head"><span>Mobile (<code>MobileA+7</code>)</span><span class="slide-dim-mobile">600 × 450 px</span></div>
+                      <div class="slide-dropzone slide-dropzone-mobile" id="mobileDropzone7" data-variant="mobile" role="button" tabindex="0" aria-label="Choose slide 7 mobile image">
+                        <div class="drop-preview" id="mobilePreview7">
+                          <div class="drop-placeholder"><p><strong>No mobile image</strong></p><small>Optional · desktop fallback</small></div>
+                        </div>
+                        <input type="file" class="file-input" accept="image/jpeg,image/png" aria-label="Choose slide 7 mobile image">
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -521,7 +621,7 @@
                   Run preflight validation
                 </button>
                 <button id="applyToAsinBtn" class="btn btn-primary btn-gold-accent" type="button">
-                  Publish to target ASIN
+                  Update / Push target ASIN
                 </button>
               </div>
             </div>
@@ -566,6 +666,10 @@
               <select id="queuePremiumTypeSelect" class="form-input form-input-compact" aria-label="Premium module type">
                 <option value="PREMIUM_FULL_BACKGROUND_IMAGE" selected>Premium banner image (1464 × 600)</option>
               </select>
+              <select id="queuePublishMode" class="form-input form-input-compact" aria-label="Publish mode">
+                <option value="UPDATE" selected>Update existing A+ (create if missing)</option>
+                <option value="CREATE_NEW">Create brand-new A+ document</option>
+              </select>
               <label class="inline-check">
                 <input type="checkbox" id="queueIncludeBannerHeadline">
                 <span>Include Headline</span>
@@ -573,10 +677,10 @@
             </div>
             <div class="queue-actions">
               <button id="startBulkReadyBtn" class="btn btn-primary btn-gold-accent" type="button">
-                Publish Ready Only (<span id="queueReadyCount">0</span>)
+                Update Ready Only (<span id="queueReadyCount">0</span>)
               </button>
               <button id="startBulkAllBtn" class="btn btn-secondary" type="button">
-                Publish full catalog
+                Update all catalog
               </button>
               <button id="stopQueueBtn" class="btn btn-danger btn-sm" type="button" disabled>
                 Cancel queue
@@ -601,8 +705,16 @@
               <span class="mini-value" id="qProcessed">—</span>
             </div>
             <div class="mini-metric mini-success">
-              <span class="mini-label">Success</span>
+              <span class="mini-label">Succeeded</span>
               <span class="mini-value" id="qSuccess">—</span>
+            </div>
+            <div class="mini-metric mini-royal">
+              <span class="mini-label">Updated Existing</span>
+              <span class="mini-value" id="qUpdatedExisting">—</span>
+            </div>
+            <div class="mini-metric mini-gold">
+              <span class="mini-label">Created New</span>
+              <span class="mini-value" id="qCreatedNew">—</span>
             </div>
             <div class="mini-metric mini-danger">
               <span class="mini-label">Failed</span>
@@ -620,6 +732,39 @@
               <p class="queue-empty">No batch activity yet.</p>
             </div>
           </div>
+
+          <!-- Per-ASIN Update vs Created-New Outcome Report -->
+          <section class="queue-report-card" id="queueReportCard" hidden aria-label="Execution outcome report">
+            <div class="queue-report-head">
+              <div>
+                <h3 class="queue-report-title">Run Outcome Report</h3>
+                <p class="queue-report-sub" id="queueReportSubtitle">Updated existing vs. newly created (missing on Amazon) per ASIN.</p>
+              </div>
+              <div class="queue-report-controls">
+                <div class="filter-pills" id="queueReportFilters" role="group" aria-label="Filter outcome report">
+                  <button type="button" class="pill-btn active" data-report-filter="ALL">All (<span id="repAllCount">0</span>)</button>
+                  <button type="button" class="pill-btn pill-filter-incomplete" data-report-filter="CREATED_NEW">Created New / Missing (<span id="repCreatedNewCount">0</span>)</button>
+                  <button type="button" class="pill-btn pill-filter-ready" data-report-filter="UPDATED_EXISTING">Updated Existing (<span id="repUpdatedCount">0</span>)</button>
+                  <button type="button" class="pill-btn pill-filter-flagged" data-report-filter="FAILED">Failed (<span id="repFailedCount">0</span>)</button>
+                </div>
+                <button type="button" class="btn btn-secondary btn-xs" id="downloadQueueReportBtn">Download Report CSV</button>
+              </div>
+            </div>
+            <div class="table-responsive queue-report-table-wrap">
+              <table class="data-table queue-report-table">
+                <thead>
+                  <tr>
+                    <th class="col-asin">ASIN</th>
+                    <th class="col-sku">SKU</th>
+                    <th class="col-status">Action</th>
+                    <th class="col-layout">Ref Key</th>
+                    <th class="col-title">Report Details</th>
+                  </tr>
+                </thead>
+                <tbody id="queueReportBody"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
       </main>
 
@@ -885,7 +1030,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">A+ graphics folder</h2>
-              <p class="card-desc">Scan your root graphics directory containing ASIN subfolders (e.g. <code>A+Premium/{ASIN}/A+1.jpg</code>) from the host or directly in your browser.</p>
+              <p class="card-desc">Scan your root graphics directory containing ASIN subfolders (e.g. <code>A+ Premium/{ASIN}/A+1.jpg</code> &amp; <code>MobileA+1.jpg</code>) from the host or directly in your browser.</p>
             </div>
             <span id="assetsDirStatusBadge" class="pill-badge pill-draft">Auto-Detected</span>
           </div>
@@ -904,7 +1049,7 @@
                 </button>
               </div>
               <small class="field-help">
-                Inside this folder, each product has its own subfolder named by <strong>ASIN</strong> containing slides: <code>A+1.jpg</code> to <code>A+7.jpg</code>. Use <strong>Browse &amp; scan local folder</strong> on Vercel or any remote deployment.
+                Inside this folder, each product has its own subfolder named by <strong>ASIN</strong> containing desktop slides <code>A+1.jpg</code>–<code>A+7.jpg</code> and mobile slides <code>MobileA+1.jpg</code>–<code>mobileA+7.jpg</code>. Use <strong>Browse &amp; scan local folder</strong> on Vercel or any remote deployment.
               </small>
             </div>
           </div>
@@ -943,7 +1088,7 @@
       <span>selected</span>
     </div>
     <div class="floating-bulk-actions">
-      <button type="button" class="btn btn-gold-metallic btn-sm" id="floatingPushBtn">Push selected</button>
+      <button type="button" class="btn btn-gold-metallic btn-sm" id="floatingPushBtn">Update selected</button>
       <button type="button" class="btn btn-glass-white btn-sm" id="floatingAuditBtn">Audit</button>
       <button type="button" class="btn btn-glass-white btn-sm" id="floatingClearSelBtn">Clear</button>
     </div>
@@ -1029,6 +1174,13 @@
       </div>
       <div class="modal-body">
         <p class="confirm-summary" id="confirmModalMessage"></p>
+        <div class="confirm-publish-mode" id="confirmPublishModeBox" hidden>
+          <label class="form-label" for="confirmPublishModeSelect">Amazon A+ Action Mode</label>
+          <select id="confirmPublishModeSelect" class="form-input">
+            <option value="UPDATE" selected>Update existing A+ in place (create new only if missing on Amazon)</option>
+            <option value="CREATE_NEW">Create brand-new A+ document (explicitly allow new document)</option>
+          </select>
+        </div>
         <div class="confirm-meta-grid" id="confirmModalMeta"></div>
       </div>
       <div class="modal-footer">

@@ -26,7 +26,9 @@ const state = {
   allListings: [],
   loadedItems: [],
   uploadedSlides: {},
+  uploadedMobileSlides: {},
   localSlides: {},
+  localMobileSlides: {},
   uploadedSlidesAsin: null,
   localSlidesAsin: null,
   assetTargetAsin: null,
@@ -36,7 +38,10 @@ const state = {
     totalFolders: 0,
     readyFolders: 0,
     completeFolders: 0,
-    asins: new Map()
+    mobileReadyFolders: 0,
+    mobileCompleteFolders: 0,
+    asins: new Map(),
+    mobileAsins: new Map()
   },
   folderSync: {
     synced: false,
@@ -45,10 +50,16 @@ const state = {
     checkedAt: null,
     byAsin: new Map(),
     readyAsins: [],
+    mobileReadyAsins: [],
+    mobileMissingAsins: [],
     incompleteAsins: [],
     missingInFolderAsins: [],
     extraFolderAsins: []
   },
+  publishMode: 'UPDATE',
+  hasSyncedAmazonThisSession: false,
+  queueReport: [],
+  queueReportFilter: 'ALL',
   clientBatchRunning: false,
   clientBatchCancelRequested: false
 };
@@ -57,7 +68,8 @@ const state = {
 const STORAGE_KEYS = {
   SPAPI: 'aplus_spapi_credentials',
   DB: 'aplus_db_credentials',
-  GRAPHICS_DIR: 'aplus_graphics_dir'
+  GRAPHICS_DIR: 'aplus_graphics_dir',
+  CATALOG_CLEARED: 'aplus_catalog_cleared'
 };
 
 // Floating Toast Notification
@@ -94,7 +106,7 @@ function showToast(message, type = 'info', duration = 3200) {
 }
 
 // Custom Confirmation Modal (replaces native confirm)
-function showConfirmDialog({ title = 'Confirm action', message = '', meta = [], confirmLabel = 'Confirm' }) {
+function showConfirmDialog({ title = 'Confirm action', message = '', meta = [], confirmLabel = 'Confirm', showPublishMode = false }) {
   const modal = document.getElementById('confirmActionModal');
   if (!modal) return Promise.resolve(true);
 
@@ -107,6 +119,16 @@ function showConfirmDialog({ title = 'Confirm action', message = '', meta = [], 
   document.getElementById('confirmModalTitle').textContent = title;
   document.getElementById('confirmModalMessage').textContent = message;
   document.getElementById('acceptConfirmBtn').textContent = confirmLabel;
+
+  const modeBox = document.getElementById('confirmPublishModeBox');
+  const modeSel = document.getElementById('confirmPublishModeSelect');
+  state._confirmShowsPublishMode = Boolean(showPublishMode);
+  if (modeBox && modeSel) {
+    modeBox.hidden = !showPublishMode;
+    if (showPublishMode) {
+      modeSel.value = state.publishMode || 'UPDATE';
+    }
+  }
 
   const metaGrid = document.getElementById('confirmModalMeta');
   metaGrid.replaceChildren();
@@ -133,6 +155,18 @@ function showConfirmDialog({ title = 'Confirm action', message = '', meta = [], 
 }
 
 function resolveConfirmDialog(accepted) {
+  if (accepted && state._confirmShowsPublishMode) {
+    const modeSel = document.getElementById('confirmPublishModeSelect');
+    if (modeSel) {
+      const chosen = String(modeSel.value || 'UPDATE').toUpperCase() === 'CREATE_NEW' ? 'CREATE_NEW' : 'UPDATE';
+      state.publishMode = chosen;
+      const qEl = document.getElementById('queuePublishMode');
+      const sEl = document.getElementById('slidePublishMode');
+      if (qEl) qEl.value = chosen;
+      if (sEl) sEl.value = chosen;
+    }
+  }
+  state._confirmShowsPublishMode = false;
   const resolver = state.confirmResolver;
   state.confirmResolver = null;
   closeModal('confirmActionModal');
@@ -272,6 +306,21 @@ function getActiveSpapiCredentials() {
   };
 }
 
+function getEffectiveSpapiPayload() {
+  const active = getActiveSpapiCredentials();
+  const payload = {};
+  if (active.clientId) payload.clientId = active.clientId;
+  if (active.clientSecret) payload.clientSecret = active.clientSecret;
+  if (active.refreshToken) payload.refreshToken = active.refreshToken;
+  if (active.sellerId) payload.sellerId = active.sellerId;
+  if (state.isSandbox !== null) {
+    payload.marketplaceId = active.marketplaceId;
+    payload.awsRegion = active.awsRegion;
+    payload.isSandbox = active.isSandbox;
+  }
+  return Object.keys(payload).length > 0 ? payload : undefined;
+}
+
 // DOM Ready initialization
 document.addEventListener('DOMContentLoaded', () => {
   restoreCredentialsFromStorage();
@@ -403,11 +452,11 @@ function initFolderSyncControls() {
       try {
         const summary = indexBrowserFolderFiles(files);
         const activeAsin = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase();
-        if (activeAsin && ASIN_REGEX.test(activeAsin) && state.browserFolder.asins.has(activeAsin)) {
+        if (activeAsin && ASIN_REGEX.test(activeAsin) && (state.browserFolder.asins.has(activeAsin) || state.browserFolder.mobileAsins.has(activeAsin))) {
           await loadAsinSlidesFromBrowserFolder(activeAsin);
         }
         showToast(
-          `Synced '${summary.rootName}': ${state.folderSync.readyAsins.length} ready, ${state.folderSync.missingInFolderAsins.length} flagged missing.`,
+          `Synced '${summary.rootName}': ${state.folderSync.readyAsins.length} ready (${state.folderSync.mobileReadyAsins.length} mobile), ${state.folderSync.missingInFolderAsins.length} flagged missing.`,
           state.folderSync.readyAsins.length > 0 ? 'success' : 'info'
         );
       } finally {
@@ -415,6 +464,11 @@ function initFolderSyncControls() {
         e.target.value = '';
       }
     });
+  }
+
+  const catalogSyncAmazonBtn = document.getElementById('catalogSyncAmazonBtn');
+  if (catalogSyncAmazonBtn) {
+    catalogSyncAmazonBtn.addEventListener('click', () => syncLiveAmazonCatalog({ source: 'catalog' }));
   }
 
   if (catalogHostPathInput) {
@@ -465,7 +519,7 @@ function setScannerLoading(loading) {
 
 async function handleSyncAndCheckFolder() {
   const pathVal = document.getElementById('catalogHostPathInput')?.value?.trim() || '';
-  const hasBrowserFolder = Boolean(state.browserFolder?.asins?.size);
+  const hasBrowserFolder = Boolean(state.browserFolder?.asins?.size || state.browserFolder?.mobileAsins?.size);
   const looksLikeExplicitHostPath = Boolean(pathVal && (pathVal.includes('/') || pathVal.includes('\\')) && (!hasBrowserFolder || pathVal !== state.browserFolder.rootName));
 
   // If browser folder is loaded and user didn't overwrite with a different local path, re-check browser folder directly
@@ -476,7 +530,7 @@ async function handleSyncAndCheckFolder() {
       updateFolderSyncUi();
       paginateAndRenderClientListings();
       showToast(
-        `Folder '${state.folderSync.folderName}' checked: ${state.folderSync.readyAsins.length} ready, ${state.folderSync.missingInFolderAsins.length} flagged missing.`,
+        `Folder '${state.folderSync.folderName}' checked: ${state.folderSync.readyAsins.length} ready (${state.folderSync.mobileReadyAsins.length} mobile), ${state.folderSync.missingInFolderAsins.length} flagged missing.`,
         state.folderSync.readyAsins.length > 0 ? 'success' : 'info'
       );
     } finally {
@@ -497,13 +551,22 @@ async function handleSyncAndCheckFolder() {
       const data = await res.json();
       if (res.ok && data.success) {
         const byAsin = new Map(Object.entries(data.byAsin || {}));
+        const readyAsins = data.readyAsins || [];
+        const mobileReadyAsins = Array.isArray(data.mobileReadyAsins)
+          ? data.mobileReadyAsins
+          : readyAsins.filter(a => byAsin.get(a)?.hasMobileReady);
+        const mobileReadySet = new Set(mobileReadyAsins);
+        const mobileMissingAsins = readyAsins.filter(a => !mobileReadySet.has(a));
+
         state.folderSync = {
           synced: true,
           source: 'host',
           folderName: data.rootName || pathVal,
           checkedAt: data.checkedAt || new Date().toISOString(),
           byAsin,
-          readyAsins: data.readyAsins || [],
+          readyAsins,
+          mobileReadyAsins,
+          mobileMissingAsins,
           incompleteAsins: data.incompleteAsins || [],
           missingInFolderAsins: data.missingInFolderAsins || [],
           extraFolderAsins: data.extraFolderAsins || []
@@ -511,7 +574,7 @@ async function handleSyncAndCheckFolder() {
         updateFolderSyncUi();
         paginateAndRenderClientListings();
         showToast(
-          `Synced host folder '${data.rootName}': ${data.readyCount} ready, ${data.missingCount} flagged missing.`,
+          `Synced host folder '${data.rootName}': ${data.readyCount} ready (${mobileReadyAsins.length} mobile), ${data.missingCount} flagged missing.`,
           data.readyCount > 0 ? 'success' : 'info'
         );
         return true;
@@ -536,13 +599,24 @@ async function handleSyncAndCheckFolder() {
   return false;
 }
 
+function getMissingSlideIndices(fileMap) {
+  const missing = [];
+  for (let i = 1; i <= 7; i++) {
+    if (!fileMap?.has(i)) missing.push(i);
+  }
+  return missing;
+}
+
 function recomputeBrowserFolderSync() {
   const asinsMap = state.browserFolder?.asins || new Map();
+  const mobileAsinsMap = state.browserFolder?.mobileAsins || new Map();
   const listings = state.allListings || [];
   const catalogAsinSet = new Set();
 
   const byAsin = new Map();
   const readyAsins = [];
+  const mobileReadyAsins = [];
+  const mobileMissingAsins = [];
   const incompleteAsins = [];
   const missingInFolderAsins = [];
   const seen = new Set();
@@ -553,45 +627,86 @@ function recomputeBrowserFolderSync() {
     catalogAsinSet.add(asin);
 
     const fileMap = asinsMap.get(asin);
-    if (!fileMap || fileMap.size === 0) {
-      byAsin.set(asin, { status: 'MISSING', slideCount: 0, missingSlides: [1, 2, 3, 4, 5, 6, 7] });
+    const mobileFileMap = mobileAsinsMap.get(asin);
+    const desktopCount = fileMap ? fileMap.size : 0;
+    const mobileSlideCount = mobileFileMap ? mobileFileMap.size : 0;
+    const missingMobileSlides = getMissingSlideIndices(mobileFileMap);
+    const hasMobileReady = mobileSlideCount === 7;
+
+    if (desktopCount === 0) {
+      byAsin.set(asin, {
+        status: 'MISSING',
+        slideCount: 0,
+        missingSlides: [1, 2, 3, 4, 5, 6, 7],
+        mobileSlideCount,
+        missingMobileSlides,
+        hasMobileReady
+      });
       if (!seen.has(asin)) {
         seen.add(asin);
-        missingInFolderAsins.push({ asin, sku: item.sku || '', title: item.title || '' });
+        missingInFolderAsins.push({
+          asin,
+          sku: item.sku || '',
+          title: item.title || '',
+          mobileSlideCount,
+          missingMobileSlides
+        });
       }
-    } else if (fileMap.size === 7) {
-      byAsin.set(asin, { status: 'READY', slideCount: 7, missingSlides: [] });
+    } else if (desktopCount === 7) {
+      byAsin.set(asin, {
+        status: 'READY',
+        slideCount: 7,
+        missingSlides: [],
+        mobileSlideCount,
+        missingMobileSlides,
+        hasMobileReady
+      });
       if (!seen.has(asin)) {
         seen.add(asin);
         readyAsins.push(asin);
+        if (hasMobileReady) mobileReadyAsins.push(asin);
+        else mobileMissingAsins.push(asin);
       }
     } else {
-      const missingSlides = [];
-      for (let i = 1; i <= 7; i++) {
-        if (!fileMap.has(i)) missingSlides.push(i);
-      }
-      byAsin.set(asin, { status: 'INCOMPLETE', slideCount: fileMap.size, missingSlides });
+      const missingSlides = getMissingSlideIndices(fileMap);
+      byAsin.set(asin, {
+        status: 'INCOMPLETE',
+        slideCount: desktopCount,
+        missingSlides,
+        mobileSlideCount,
+        missingMobileSlides,
+        hasMobileReady
+      });
       if (!seen.has(asin)) {
         seen.add(asin);
         incompleteAsins.push({
           asin,
           sku: item.sku || '',
           title: item.title || '',
-          slideCount: fileMap.size,
-          missingSlides
+          slideCount: desktopCount,
+          missingSlides,
+          mobileSlideCount,
+          missingMobileSlides
         });
       }
     }
   }
 
   const extraFolderAsins = [];
-  for (const [asin, fileMap] of asinsMap.entries()) {
-    if (!catalogAsinSet.has(asin) && fileMap.size > 0 && ASIN_REGEX.test(asin)) {
-      const missingSlides = [];
-      for (let i = 1; i <= 7; i++) {
-        if (!fileMap.has(i)) missingSlides.push(i);
-      }
-      extraFolderAsins.push({ asin, slideCount: fileMap.size, missingSlides });
+  const allFolderKeys = new Set([...asinsMap.keys(), ...mobileAsinsMap.keys()]);
+  for (const asin of allFolderKeys) {
+    const deskMap = asinsMap.get(asin);
+    const mobMap = mobileAsinsMap.get(asin);
+    const slideCount = deskMap?.size || 0;
+    const mobileSlideCount = mobMap?.size || 0;
+    if (!catalogAsinSet.has(asin) && (slideCount > 0 || mobileSlideCount > 0) && ASIN_REGEX.test(asin)) {
+      extraFolderAsins.push({
+        asin,
+        slideCount,
+        missingSlides: getMissingSlideIndices(deskMap),
+        mobileSlideCount,
+        missingMobileSlides: getMissingSlideIndices(mobMap)
+      });
     }
   }
 
@@ -602,6 +717,8 @@ function recomputeBrowserFolderSync() {
     checkedAt: new Date().toISOString(),
     byAsin,
     readyAsins,
+    mobileReadyAsins,
+    mobileMissingAsins,
     incompleteAsins,
     missingInFolderAsins,
     extraFolderAsins
@@ -616,6 +733,8 @@ function updateFolderSyncUi() {
   const exportBtn = document.getElementById('exportFlaggedBtn');
 
   const readyCount = sync.readyAsins.length;
+  const mobileReadyCount = (sync.mobileReadyAsins || []).length;
+  const mobileMissingCount = (sync.mobileMissingAsins || []).length;
   const incompleteCount = sync.incompleteAsins.length;
   const missingCount = sync.missingInFolderAsins.length;
   const extraCount = sync.extraFolderAsins.length;
@@ -631,11 +750,21 @@ function updateFolderSyncUi() {
   if (sbMissing) sbMissing.textContent = sync.synced ? String(missingCount) : '—';
 
   const pillReady = document.getElementById('pillFolderReady');
+  const pillMobileReady = document.getElementById('pillFolderMobileReady');
+  const pillMobileMissing = document.getElementById('pillFolderMobileMissing');
   const pillMissing = document.getElementById('pillFolderMissing');
   const pillIncomplete = document.getElementById('pillFolderIncomplete');
   if (pillReady) {
     pillReady.hidden = !sync.synced;
     document.getElementById('pillFolderReadyCount').textContent = readyCount;
+  }
+  if (pillMobileReady) {
+    pillMobileReady.hidden = !sync.synced || (readyCount === 0 && mobileReadyCount === 0);
+    document.getElementById('pillFolderMobileReadyCount').textContent = mobileReadyCount;
+  }
+  if (pillMobileMissing) {
+    pillMobileMissing.hidden = !sync.synced || mobileMissingCount === 0;
+    document.getElementById('pillFolderMobileMissingCount').textContent = mobileMissingCount;
   }
   if (pillMissing) {
     pillMissing.hidden = !sync.synced;
@@ -659,26 +788,33 @@ function updateFolderSyncUi() {
   }
 
   if (stateBadge) {
-    stateBadge.textContent = `Synced: ${sync.folderName} · ${readyCount} ready`;
+    const mobBadgeTag = mobileReadyCount > 0 ? ` · ${mobileReadyCount} mobile` : '';
+    stateBadge.textContent = `Synced: ${sync.folderName} · ${readyCount} ready${mobBadgeTag}`;
     stateBadge.className = readyCount > 0 ? 'pill-badge pill-approved' : 'pill-badge pill-submitted';
   }
 
   if (resultsBox) resultsBox.hidden = false;
   document.getElementById('syncReadyCount').textContent = readyCount;
+  const syncReadySub = document.getElementById('syncReadySub');
+  if (syncReadySub) {
+    syncReadySub.textContent = mobileReadyCount > 0
+      ? `${mobileReadyCount} also have 7/7 Mobile A+`
+      : 'Desktop 7/7 ready (click to filter)';
+  }
   document.getElementById('syncIncompleteCount').textContent = incompleteCount;
   document.getElementById('syncMissingCount').textContent = missingCount;
   document.getElementById('syncExtraCount').textContent = extraCount;
 
   const flaggedTotal = missingCount + incompleteCount;
-  if (exportBtn) exportFlaggedBtn.hidden = flaggedTotal === 0;
+  if (exportBtn) exportBtn.hidden = flaggedTotal === 0;
 
   if (flaggedBanner) {
     if (flaggedTotal > 0) {
       flaggedBanner.hidden = false;
       document.getElementById('flaggedWarningTitle').textContent = `${missingCount} ASIN${missingCount === 1 ? '' : 's'} not found in '${sync.folderName}'${incompleteCount ? ` (+${incompleteCount} incomplete)` : ''}`;
       document.getElementById('flaggedWarningMessage').textContent = readyCount > 0
-        ? `Flagged listings without all 7 slides will be skipped automatically when you click "Publish All Ready (${readyCount})".`
-        : 'Add ASIN subfolders with 7 slide images (A+1.jpg to A+7.jpg) to publish.';
+        ? `Flagged listings without all 7 desktop slides will be skipped automatically when you click "Update All Ready (${readyCount})".`
+        : 'Add ASIN subfolders with A+1.jpg–A+7.jpg (and optional MobileA+1.jpg–mobileA+7.jpg) to publish.';
     } else {
       flaggedBanner.hidden = true;
     }
@@ -711,18 +847,22 @@ async function handlePublishAllReady() {
     return;
   }
 
+  const mobileReadyCount = (state.folderSync.mobileReadyAsins || []).length;
+  const desktopFallbackCount = Math.max(0, readyAsins.length - mobileReadyCount);
   const skippedCount = (state.folderSync.missingInFolderAsins?.length || 0) + (state.folderSync.incompleteAsins?.length || 0);
   const tier = document.getElementById('queueAplusTier')?.value || 'PREMIUM';
   const modeLabel = state.isSandbox ? 'Sandbox Simulation' : 'Live Amazon SP-API';
 
   const confirmed = await showConfirmDialog({
-    title: `Publish ${readyAsins.length} Ready ASIN${readyAsins.length === 1 ? '' : 's'}`,
+    title: `Update ${readyAsins.length} Ready ASIN${readyAsins.length === 1 ? '' : 's'}`,
     message: skippedCount > 0
-      ? `Only the ${readyAsins.length} matched ASINs with complete 7-slide folders will be published. ${skippedCount} flagged ASINs missing or incomplete in '${state.folderSync.folderName}' will be safely skipped.`
-      : `All ${readyAsins.length} matched ASINs in '${state.folderSync.folderName}' are ready to publish.`,
-    confirmLabel: `Publish ${readyAsins.length} ASIN${readyAsins.length === 1 ? '' : 's'}`,
+      ? `Checks Amazon first and updates existing A+ documents in place for the ${readyAsins.length} ready ASINs (creating new only if an ASIN has no A+ on Amazon, shown in the report). ${skippedCount} flagged ASINs missing or incomplete in '${state.folderSync.folderName}' will be skipped.`
+      : `Checks Amazon first and updates existing A+ documents in place for all ${readyAsins.length} matched ASINs in '${state.folderSync.folderName}' (creating new only where missing).`,
+    confirmLabel: `Update ${readyAsins.length} ASIN${readyAsins.length === 1 ? '' : 's'}`,
+    showPublishMode: true,
     meta: [
-      { label: 'Ready to Publish', value: `${readyAsins.length} ASINs` },
+      { label: 'Ready to Update', value: `${readyAsins.length} ASINs` },
+      { label: 'Mobile Assets (7/7)', value: tier === 'PREMIUM' ? `${mobileReadyCount} ASINs (${desktopFallbackCount} desktop fallback)` : 'N/A (Standard A+)' },
       { label: 'Flagged & Skipped', value: `${skippedCount} ASINs` },
       { label: 'A+ Tier', value: tier === 'PREMIUM' ? 'Premium A+' : 'Standard A+' },
       { label: 'Mode', value: modeLabel }
@@ -743,7 +883,7 @@ function exportFlaggedCsv() {
   }
 
   const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['asin', 'sku', 'title', 'folder_status', 'slides_found', 'missing_slides'].join(',')];
+  const rows = [['asin', 'sku', 'title', 'folder_status', 'slides_found', 'missing_slides', 'mobile_slides_found', 'mobile_missing_slides'].join(',')];
 
   missing.forEach(item => {
     rows.push([
@@ -752,7 +892,9 @@ function exportFlaggedCsv() {
       csvEscape(item.title),
       csvEscape('FLAGGED_MISSING_IN_FOLDER'),
       0,
-      csvEscape('1, 2, 3, 4, 5, 6, 7')
+      csvEscape('1, 2, 3, 4, 5, 6, 7'),
+      item.mobileSlideCount || 0,
+      csvEscape((item.missingMobileSlides || [1, 2, 3, 4, 5, 6, 7]).join(', '))
     ].join(','));
   });
 
@@ -763,7 +905,9 @@ function exportFlaggedCsv() {
       csvEscape(item.title),
       csvEscape('INCOMPLETE_SLIDES'),
       item.slideCount || 0,
-      csvEscape((item.missingSlides || []).join(', '))
+      csvEscape((item.missingSlides || []).join(', ')),
+      item.mobileSlideCount || 0,
+      csvEscape((item.missingMobileSlides || [1, 2, 3, 4, 5, 6, 7]).join(', '))
     ].join(','));
   });
 
@@ -802,7 +946,8 @@ function openExtraFoldersModal() {
       code.textContent = entry.asin;
       const badge = document.createElement('span');
       badge.className = `pill-badge ${entry.slideCount === 7 ? 'pill-approved' : 'pill-submitted'}`;
-      badge.textContent = `${entry.slideCount}/7 slides`;
+      const mobNote = entry.mobileSlideCount > 0 ? ` · ${entry.mobileSlideCount}/7 mobile` : '';
+      badge.textContent = `${entry.slideCount}/7 desktop${mobNote}`;
       row.append(code, badge);
       listEl.append(row);
     });
@@ -825,6 +970,66 @@ function applyStatusFilter(filterValue) {
 // ==========================================================================
 // 3. Fetch Listings & Render Catalog Grid
 // ==========================================================================
+function mergeCachedVercelStatuses(serverItems) {
+  let cachedList = [];
+  try {
+    const raw = localStorage.getItem('aplus_cached_listings');
+    if (raw) cachedList = JSON.parse(raw);
+  } catch (_) {
+    return serverItems;
+  }
+  if (!Array.isArray(cachedList) || cachedList.length === 0) return serverItems;
+
+  const cachedByAsin = new Map();
+  for (const c of cachedList) {
+    const key = String(c?.asin || '').trim().toUpperCase();
+    if (!key) continue;
+    const isRich = Boolean(c.liveOnAmazon) || (c.status && c.status !== 'DRAFT') || Boolean(c.contentReferenceKey) || Boolean(c.auditTimestamp);
+    if (!isRich) continue;
+    const prev = cachedByAsin.get(key);
+    if (!prev || (c.liveOnAmazon && !prev.liveOnAmazon)) {
+      cachedByAsin.set(key, c);
+    }
+  }
+
+  const serverAsins = new Set();
+  const merged = serverItems.map(item => {
+    const key = String(item?.asin || '').trim().toUpperCase();
+    if (key) serverAsins.add(key);
+    const cached = cachedByAsin.get(key);
+    if (!cached) return item;
+
+    const serverIsUntouched = (!item.status || item.status === 'DRAFT') && !item.liveOnAmazon && !item.contentReferenceKey;
+    if (!serverIsUntouched) return item;
+
+    return {
+      ...item,
+      status: cached.status || item.status,
+      liveOnAmazon: Boolean(cached.liveOnAmazon),
+      contentReferenceKey: cached.contentReferenceKey || item.contentReferenceKey,
+      contentDocumentName: cached.contentDocumentName || item.contentDocumentName,
+      templateType: cached.templateType || item.templateType,
+      lastUpdated: cached.lastUpdated || item.lastUpdated,
+      auditTimestamp: cached.auditTimestamp || item.auditTimestamp,
+      moderationErrors: cached.liveOnAmazon ? [] : (cached.moderationErrors || item.moderationErrors),
+      moderationWarnings: cached.moderationWarnings || item.moderationWarnings,
+      mobilePublished: cached.mobilePublished ?? item.mobilePublished,
+      mobileSlideCount: cached.mobileSlideCount ?? item.mobileSlideCount
+    };
+  });
+
+  // Preserve locally synced/imported records on Vercel that aren't in cold read-only repo data
+  for (const c of cachedList) {
+    const key = String(c?.asin || '').trim().toUpperCase();
+    if (key && !serverAsins.has(key)) {
+      serverAsins.add(key);
+      merged.push(c);
+    }
+  }
+
+  return merged;
+}
+
 async function fetchListings() {
   state.catalogStatus = state.allListings?.length ? 'stale' : 'loading';
   setCatalogStatus(state.catalogStatus, state.allListings?.length ? 'Saved catalog · refreshing' : 'Loading catalog…');
@@ -835,14 +1040,23 @@ async function fetchListings() {
     const data = await res.json();
     if (!data || !Array.isArray(data.items)) throw new Error('Catalog response was invalid');
 
-    state.allListings = data.items;
+    if (data.isVercel) state.isVercel = true;
+
+    let items = data.items;
+    if (state.isVercel) {
+      let cleared = false;
+      try { cleared = localStorage.getItem(STORAGE_KEYS.CATALOG_CLEARED) === '1'; } catch (_) {}
+      items = cleared ? [] : mergeCachedVercelStatuses(data.items);
+    }
+
+    state.allListings = items;
     state.catalogStatus = 'ready';
     state.selectedAsins.clear();
     try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (_) {}
-    setCatalogStatus('ready', data.items.length ? 'Catalog loaded' : 'Catalog is empty');
+    setCatalogStatus('ready', state.allListings.length ? 'Catalog loaded' : 'Catalog is empty');
     populateAsinDatalist();
 
-    if (state.browserFolder?.asins?.size > 0) {
+    if (state.browserFolder?.asins?.size > 0 || state.browserFolder?.mobileAsins?.size > 0) {
       recomputeBrowserFolderSync();
       updateFolderSyncUi();
     }
@@ -893,14 +1107,27 @@ function setCatalogStatus(status, message) {
 function getFolderInfoForAsin(asin) {
   const clean = String(asin || '').trim().toUpperCase();
   if (state.folderSync.synced) {
-    return state.folderSync.byAsin.get(clean) || { status: 'MISSING', slideCount: 0, missingSlides: [1, 2, 3, 4, 5, 6, 7] };
+    return state.folderSync.byAsin.get(clean) || {
+      status: 'MISSING',
+      slideCount: 0,
+      missingSlides: [1, 2, 3, 4, 5, 6, 7],
+      mobileSlideCount: 0,
+      missingMobileSlides: [1, 2, 3, 4, 5, 6, 7],
+      hasMobileReady: false
+    };
   }
   const browserSlides = state.browserFolder?.asins?.get(clean);
-  if (browserSlides && browserSlides.size > 0) {
+  const browserMobile = state.browserFolder?.mobileAsins?.get(clean);
+  if ((browserSlides && browserSlides.size > 0) || (browserMobile && browserMobile.size > 0)) {
+    const deskCount = browserSlides?.size || 0;
+    const mobCount = browserMobile?.size || 0;
     return {
-      status: browserSlides.size === 7 ? 'READY' : 'INCOMPLETE',
-      slideCount: browserSlides.size,
-      missingSlides: []
+      status: deskCount === 7 ? 'READY' : (deskCount > 0 ? 'INCOMPLETE' : 'MISSING'),
+      slideCount: deskCount,
+      missingSlides: [],
+      mobileSlideCount: mobCount,
+      missingMobileSlides: [],
+      hasMobileReady: mobCount === 7
     };
   }
   return null;
@@ -913,6 +1140,16 @@ function paginateAndRenderClientListings() {
   if (state.currentFilter && state.currentFilter !== 'ALL') {
     if (state.currentFilter === 'FOLDER_READY') {
       list = list.filter(item => getFolderInfoForAsin(item.asin)?.status === 'READY');
+    } else if (state.currentFilter === 'FOLDER_MOBILE_READY') {
+      list = list.filter(item => {
+        const f = getFolderInfoForAsin(item.asin);
+        return Boolean(f?.status === 'READY' && f?.hasMobileReady);
+      });
+    } else if (state.currentFilter === 'FOLDER_MOBILE_MISSING') {
+      list = list.filter(item => {
+        const f = getFolderInfoForAsin(item.asin);
+        return Boolean(f?.status === 'READY' && !f?.hasMobileReady);
+      });
     } else if (state.currentFilter === 'FOLDER_MISSING') {
       list = list.filter(item => getFolderInfoForAsin(item.asin)?.status === 'MISSING');
     } else if (state.currentFilter === 'FOLDER_INCOMPLETE') {
@@ -1134,20 +1371,33 @@ function renderTable(items) {
     folderCell.dataset.label = 'Folder Assets';
     const folderBadge = document.createElement('span');
     folderBadge.className = 'pill-badge';
+    const mobileCount = Number(folderInfo?.mobileSlideCount || 0);
+    const hasMobileReady = Boolean(folderInfo?.hasMobileReady || mobileCount === 7);
+
     if (folderInfo?.status === 'READY') {
       folderBadge.classList.add('pill-approved');
-      folderBadge.textContent = '✓ Ready (7/7)';
-      folderBadge.title = 'All 7 slide files matched in selected folder';
+      folderBadge.textContent = hasMobileReady
+        ? '✓ 7/7 + Mobile'
+        : (mobileCount > 0 ? `✓ 7/7 (+${mobileCount}M)` : '✓ Ready (7/7)');
+      folderBadge.title = hasMobileReady
+        ? 'All 7 desktop + 7 mobile slide files matched in selected folder'
+        : (mobileCount > 0
+          ? `7 desktop slides + ${mobileCount}/7 mobile slides matched (missing mobile: ${(folderInfo.missingMobileSlides || []).join(', ')})`
+          : 'All 7 desktop slide files matched in selected folder');
     } else if (folderInfo?.status === 'INCOMPLETE') {
       folderBadge.classList.add('pill-submitted');
-      folderBadge.textContent = `⚠ ${folderInfo.slideCount}/7 slides`;
-      folderBadge.title = folderInfo.missingSlides?.length
-        ? `Missing slide(s): ${folderInfo.missingSlides.join(', ')}`
-        : 'Incomplete slide folder';
+      const mobNote = mobileCount > 0 ? ` · ${mobileCount}M` : '';
+      folderBadge.textContent = `⚠ ${folderInfo.slideCount}/7${mobNote}`;
+      const missingParts = [];
+      if (folderInfo.missingSlides?.length) missingParts.push(`Desktop missing: ${folderInfo.missingSlides.join(', ')}`);
+      if (mobileCount > 0 && folderInfo.missingMobileSlides?.length) missingParts.push(`Mobile missing: ${folderInfo.missingMobileSlides.join(', ')}`);
+      folderBadge.title = missingParts.length ? missingParts.join(' | ') : 'Incomplete slide folder';
     } else if (folderInfo?.status === 'MISSING') {
       folderBadge.classList.add('pill-danger');
-      folderBadge.textContent = '⚑ Missing in folder';
-      folderBadge.title = 'Flagged: ASIN folder not found in selected A+ directory';
+      folderBadge.textContent = mobileCount > 0 ? `⚑ No desktop (${mobileCount}M)` : '⚑ Missing in folder';
+      folderBadge.title = mobileCount > 0
+        ? `Desktop slides missing; ${mobileCount}/7 mobile slides found`
+        : 'Flagged: ASIN folder not found in selected A+ directory';
     } else {
       folderBadge.classList.add('pill-draft');
       folderBadge.textContent = 'Not checked';
@@ -1161,12 +1411,14 @@ function renderTable(items) {
     layoutCell.className = 'cell-layout';
     layoutCell.dataset.label = 'Layout';
     const browserSlides = state.browserFolder?.asins?.get(upperAsin);
-    if (folderInfo?.slideCount > 0) {
-      layoutCell.textContent = `${folderInfo.slideCount} slides`;
-    } else if (browserSlides && browserSlides.size > 0) {
-      layoutCell.textContent = `${browserSlides.size} slides`;
+    const browserMobileSlides = state.browserFolder?.mobileAsins?.get(upperAsin);
+    const deskCount = folderInfo?.slideCount || browserSlides?.size || 0;
+    const mobLayoutCount = folderInfo ? mobileCount : (browserMobileSlides?.size || 0);
+    if (deskCount > 0 || mobLayoutCount > 0) {
+      layoutCell.textContent = mobLayoutCount > 0 ? `${deskCount}D + ${mobLayoutCount}M` : `${deskCount} slides`;
     } else if (Number(item.slideCount) > 0) {
-      layoutCell.textContent = `${item.slideCount} modules`;
+      const mobPub = Number(item.mobileSlideCount) > 0 ? ` + ${item.mobileSlideCount}M` : '';
+      layoutCell.textContent = `${item.slideCount} modules${mobPub}`;
     } else {
       layoutCell.textContent = '—';
     }
@@ -1279,15 +1531,22 @@ function renderTable(items) {
     publishButton.type = 'button';
     publishButton.className = 'btn btn-xs btn-primary update-single-btn';
     publishButton.dataset.asin = upperAsin;
-    publishButton.textContent = 'Publish';
-    publishButton.title = 'Publish A+ content to this listing';
+    publishButton.textContent = 'Update';
+    publishButton.title = isValidRealRefKey(item.contentReferenceKey)
+      ? `Update existing Amazon A+ (${item.contentReferenceKey}) in place`
+      : 'Check Amazon & update existing A+ (or create new if missing)';
     publishButton.addEventListener('click', async () => {
+      const hasKnown = isValidRealRefKey(item.contentReferenceKey) || Boolean(item.liveOnAmazon);
       const confirmed = await showConfirmDialog({
-        title: `Publish ${upperAsin}`,
-        message: `Publish 7-slide A+ content for ${upperAsin} (${sku}) to the configured Amazon marketplace?`,
-        confirmLabel: `Publish ${upperAsin}`,
+        title: `Update ${upperAsin}`,
+        message: hasKnown
+          ? `Update the existing A+ content for ${upperAsin} (${sku}) on Amazon without creating a duplicate project.`
+          : `Check Amazon for existing A+ content on ${upperAsin} (${sku}): updates in place if found, or creates a new one if missing.`,
+        confirmLabel: `Update ${upperAsin}`,
+        showPublishMode: true,
         meta: [
           { label: 'Target ASIN', value: upperAsin },
+          { label: 'Current Ref Key', value: item.contentReferenceKey || 'Will check Amazon' },
           { label: 'Mode', value: state.isSandbox ? 'Sandbox Simulation' : 'Live Amazon SP-API' }
         ]
       });
@@ -1317,20 +1576,13 @@ async function openAsinInSlideManager(asin) {
   if (asinInput) {
     asinInput.value = cleanAsin;
     state.assetTargetAsin = cleanAsin;
-    state.uploadedSlides = {};
-    state.localSlides = {};
-    state.uploadedSlidesAsin = null;
-    state.localSlidesAsin = null;
-    for (let index = 1; index <= 7; index++) {
-      const preview = document.getElementById(`preview${index}`);
-      if (preview) renderSlidePreview(preview, '', '', 'No image selected');
-    }
+    clearSlideSlotPreviews();
   }
   updateSlideAsinContext();
   switchTab('slides-tab');
 
   if (ASIN_REGEX.test(cleanAsin)) {
-    if (state.browserFolder?.asins?.has(cleanAsin)) {
+    if (state.browserFolder?.asins?.has(cleanAsin) || state.browserFolder?.mobileAsins?.has(cleanAsin)) {
       await loadAsinSlidesFromBrowserFolder(cleanAsin);
     } else if (!state.isVercel) {
       document.getElementById('loadLocalSlidesBtn')?.click();
@@ -1350,6 +1602,10 @@ function updateSlideAsinContext() {
 
   const item = (state.allListings || []).find(l => String(l.asin || '').trim().toUpperCase() === asin);
   const folderInfo = getFolderInfoForAsin(asin);
+  const mobCount = folderInfo?.mobileSlideCount || 0;
+  const mobTag = folderInfo?.hasMobileReady
+    ? ' + 7/7 Mobile'
+    : (mobCount > 0 ? ` + ${mobCount}/7 Mobile` : '');
 
   bar.hidden = false;
   document.getElementById('slideContextTitle').textContent = item?.title || `ASIN ${asin}`;
@@ -1358,13 +1614,13 @@ function updateSlideAsinContext() {
   const badge = document.getElementById('slideContextFolderBadge');
   if (folderInfo?.status === 'READY') {
     badge.className = 'pill-badge pill-approved';
-    badge.textContent = '✓ Folder Ready (7/7)';
+    badge.textContent = `✓ Desktop 7/7${mobTag}`;
   } else if (folderInfo?.status === 'INCOMPLETE') {
     badge.className = 'pill-badge pill-submitted';
-    badge.textContent = `⚠ Incomplete (${folderInfo.slideCount}/7)`;
+    badge.textContent = `⚠ Incomplete (${folderInfo.slideCount}/7${mobTag})`;
   } else if (folderInfo?.status === 'MISSING') {
     badge.className = 'pill-badge pill-danger';
-    badge.textContent = '⚑ Missing in folder';
+    badge.textContent = mobCount > 0 ? `⚑ Desktop missing (${mobCount}/7 Mobile)` : '⚑ Missing in folder';
   } else {
     badge.className = 'pill-badge pill-draft';
     badge.textContent = 'Folder not synced';
@@ -1376,13 +1632,13 @@ async function auditListing(asin, button) {
   button.textContent = 'Checking…';
   button.disabled = true;
   try {
-    const activeCreds = getActiveSpapiCredentials();
+    const activeCreds = getEffectiveSpapiPayload();
     const res = await fetch('/api/audit-asin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         asin,
-        credentials: activeCreds.clientId ? activeCreds : undefined
+        credentials: activeCreds
       })
     });
     const result = await res.json();
@@ -1532,9 +1788,10 @@ function initTableEvents() {
       return;
     }
     const confirmed = await showConfirmDialog({
-      title: `Push ${asins.length} Selected ASIN${asins.length === 1 ? '' : 's'}`,
-      message: `Start A+ content publication for the ${asins.length} selected unique ASIN${asins.length === 1 ? '' : 's'}?`,
-      confirmLabel: `Push ${asins.length} Selected`,
+      title: `Update ${asins.length} Selected ASIN${asins.length === 1 ? '' : 's'}`,
+      message: `Check Amazon for each selected ASIN: existing A+ documents will be updated in place without creating duplicates, and any ASIN missing from Amazon will have a new A+ created & flagged in the report.`,
+      confirmLabel: `Update ${asins.length} Selected`,
+      showPublishMode: true,
       meta: [
         { label: 'Selected ASINs', value: String(asins.length) },
         { label: 'Mode', value: state.isSandbox ? 'Sandbox Simulation' : 'Live Amazon SP-API' }
@@ -1554,8 +1811,9 @@ function initTableEvents() {
     if (!failedAsins.length) return showToast('No failed ASINs found to retry.', 'info');
     const confirmed = await showConfirmDialog({
       title: `Retry ${failedAsins.length} Failed ASIN${failedAsins.length === 1 ? '' : 's'}`,
-      message: `Re-queue all ${failedAsins.length} listings that failed previously?`,
+      message: `Re-queue all ${failedAsins.length} failed listings (updates existing A+ on Amazon or creates new where missing).`,
       confirmLabel: `Retry ${failedAsins.length} ASINs`,
+      showPublishMode: true,
       meta: [
         { label: 'Failed ASINs', value: String(failedAsins.length) },
         { label: 'Mode', value: state.isSandbox ? 'Sandbox Simulation' : 'Live Amazon SP-API' }
@@ -1586,7 +1844,7 @@ function initTableEvents() {
         showToast(state.isSandbox ? 'Live status audits are unavailable in Sandbox mode.' : 'Configure SP-API credentials before auditing.', 'error');
         return;
       }
-      const activeCreds = getActiveSpapiCredentials();
+      const activeCreds = getEffectiveSpapiPayload();
       for (let i = 0; i < asins.length; i++) {
         const asin = asins[i];
         auditSelectedBtn.textContent = `Checking ${i + 1}/${asins.length}`;
@@ -1597,7 +1855,7 @@ function initTableEvents() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               asin,
-              credentials: (activeCreds && activeCreds.clientId) ? activeCreds : undefined
+              credentials: activeCreds
             })
           });
           const result = await res.json();
@@ -1663,10 +1921,13 @@ function initTableEvents() {
         state.loadedItems = [];
         state.selectedAsins.clear();
         state.catalogStatus = 'ready';
-        try { localStorage.setItem('aplus_cached_listings', '[]'); } catch (_) {}
+        try {
+          localStorage.setItem(STORAGE_KEYS.CATALOG_CLEARED, '1');
+          localStorage.setItem('aplus_cached_listings', '[]');
+        } catch (_) {}
         setCatalogStatus('ready', 'Catalog is empty');
         populateAsinDatalist();
-        if (state.browserFolder?.asins?.size > 0) recomputeBrowserFolderSync();
+        if (state.browserFolder?.asins?.size > 0 || state.browserFolder?.mobileAsins?.size > 0) recomputeBrowserFolderSync();
         else state.folderSync.synced = false;
         updateFolderSyncUi();
         renderTable([]);
@@ -1686,6 +1947,23 @@ function initTableEvents() {
 // ==========================================================================
 // 4. 7-Slide Manager & Dropzones
 // ==========================================================================
+function clearSlideSlotPreviews(nextAsin = null) {
+  state.uploadedSlides = {};
+  state.localSlides = {};
+  state.uploadedSlidesAsin = nextAsin || null;
+  state.localSlidesAsin = null;
+  state.uploadedMobileSlides = {};
+  state.localMobileSlides = {};
+  state.uploadedMobileSlidesAsin = nextAsin || null;
+  state.localMobileSlidesAsin = null;
+  for (let index = 1; index <= 7; index++) {
+    const preview = document.getElementById(`preview${index}`);
+    if (preview) renderSlidePreview(preview, '', 'No image selected', 'Choose a file or drop it here');
+    const mobilePreview = document.getElementById(`mobilePreview${index}`);
+    if (mobilePreview) renderSlidePreview(mobilePreview, '', 'No mobile image', 'Optional · desktop fallback');
+  }
+}
+
 function stepSlideManagerAsin(delta) {
   const uniqueAsins = Array.from(new Set(
     (state.allListings || [])
@@ -1711,54 +1989,57 @@ function initSlideManager() {
       updateSlideAsinContext();
       if (nextAsin === state.assetTargetAsin) return;
       state.assetTargetAsin = nextAsin;
-      state.uploadedSlides = {};
-      state.localSlides = {};
-      state.uploadedSlidesAsin = null;
-      state.localSlidesAsin = null;
-      for (let index = 1; index <= 7; index++) {
-        const preview = document.getElementById(`preview${index}`);
-        if (preview) renderSlidePreview(preview, '', '', 'No image selected');
-      }
+      clearSlideSlotPreviews();
     });
   }
 
   const cards = document.querySelectorAll('.slide-card');
   cards.forEach(card => {
-    const dropzone = card.querySelector('.slide-dropzone');
-    const fileInput = card.querySelector('.file-input');
     const slideNum = card.getAttribute('data-slide');
+    card.querySelectorAll('.slide-dropzone').forEach(dropzone => {
+      const fileInput = dropzone.querySelector('.file-input');
+      const variant = dropzone.getAttribute('data-variant') || 'desktop';
+      if (!fileInput) return;
 
-    dropzone.addEventListener('click', event => {
-      if (event.target !== fileInput) fileInput.click();
-    });
-    dropzone.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        fileInput.click();
-      }
-    });
+      const isDisabled = () => dropzone.getAttribute('aria-disabled') === 'true' || fileInput.disabled;
 
-    fileInput.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files[0]) {
-        handleFileSelect(slideNum, e.target.files[0]);
-      }
-    });
+      dropzone.addEventListener('click', event => {
+        if (isDisabled()) return;
+        if (event.target !== fileInput) fileInput.click();
+      });
+      dropzone.addEventListener('keydown', event => {
+        if (isDisabled()) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          fileInput.click();
+        }
+      });
 
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropzone.classList.add('dragging');
-    });
+      fileInput.addEventListener('change', (e) => {
+        if (!isDisabled() && e.target.files && e.target.files[0]) {
+          handleFileSelect(slideNum, e.target.files[0], variant);
+        }
+        e.target.value = '';
+      });
 
-    dropzone.addEventListener('dragleave', () => {
-      dropzone.classList.remove('dragging');
-    });
+      dropzone.addEventListener('dragover', (e) => {
+        if (isDisabled()) return;
+        e.preventDefault();
+        dropzone.classList.add('dragging');
+      });
 
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('dragging');
-      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-        handleFileSelect(slideNum, e.dataTransfer.files[0]);
-      }
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('dragging');
+      });
+
+      dropzone.addEventListener('drop', (e) => {
+        if (isDisabled()) return;
+        e.preventDefault();
+        dropzone.classList.remove('dragging');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          handleFileSelect(slideNum, e.dataTransfer.files[0], variant);
+        }
+      });
     });
   });
 
@@ -1793,7 +2074,7 @@ function initSlideManager() {
       loadLocalBtn.textContent = 'Loading…';
       loadLocalBtn.disabled = true;
       try {
-        if (state.browserFolder?.asins?.has(asin)) {
+        if (state.browserFolder?.asins?.has(asin) || state.browserFolder?.mobileAsins?.has(asin)) {
           const loadedCount = await loadAsinSlidesFromBrowserFolder(asin);
           showToast(`${loadedCount} slide file${loadedCount === 1 ? '' : 's'} loaded for ${asin} from '${state.browserFolder.rootName}'.`, loadedCount ? 'success' : 'info');
           return;
@@ -1810,20 +2091,31 @@ function initSlideManager() {
         const res = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
         if (!res.ok) throw new Error(`Asset request failed (${res.status})`);
         const data = await res.json();
-        state.localSlides = {};
+
+        clearSlideSlotPreviews();
         state.localSlidesAsin = asin;
-        if (data && data.slides && data.slides.length > 0) {
-          data.slides.forEach(s => {
+        state.localMobileSlidesAsin = asin;
+
+        const populateLocalVariant = (list, targetKey, previewPrefix) => {
+          (Array.isArray(list) ? list : []).forEach(s => {
             if (s.slideIndex < 1 || s.slideIndex > 7 || !String(s.url || '').startsWith('/api/asin-slide-image/')) return;
-            state.localSlides[s.slideIndex] = s;
-            const preview = document.getElementById(`preview${s.slideIndex}`);
+            state[targetKey][s.slideIndex] = s;
+            const preview = document.getElementById(`${previewPrefix}${s.slideIndex}`);
             if (preview) {
               renderSlidePreview(preview, s.url, s.fileName, `${(s.size / 1024).toFixed(0)} KB on application host`);
             }
           });
-          const loadedCount = Object.keys(state.localSlides).length;
-          statusSpan.textContent = `${loadedCount} slide files found for ${asin}.`;
-          showToast(`${loadedCount} slide files found for ${asin}.`, loadedCount ? 'success' : 'info');
+        };
+
+        populateLocalVariant(data?.slides, 'localSlides', 'preview');
+        populateLocalVariant(data?.mobileSlides, 'localMobileSlides', 'mobilePreview');
+
+        const desktopCount = Object.keys(state.localSlides).length;
+        const mobileCount = Object.keys(state.localMobileSlides).length;
+        if (desktopCount > 0 || mobileCount > 0) {
+          const msg = `${desktopCount} desktop${mobileCount ? ` + ${mobileCount} mobile` : ''} slide files found for ${asin}.`;
+          statusSpan.textContent = msg;
+          showToast(msg, 'success');
         } else {
           const emptyMsg = state.browserFolder?.rootName
             ? `No slide files found for ${asin} in '${state.browserFolder.rootName}'.`
@@ -1856,14 +2148,14 @@ function initSlideManager() {
       const summary = indexBrowserFolderFiles(files);
       const asin = document.getElementById('slideManagerAsinInput').value.trim().toUpperCase();
       if (!ASIN_REGEX.test(asin)) {
-        const msg = `Indexed '${summary.rootName}' (${summary.readyFolders} ASIN folders with slides). Enter a Target ASIN and click Load ASIN assets.`;
+        const msg = `Indexed '${summary.rootName}' (${summary.readyFolders} desktop, ${summary.mobileReadyFolders} mobile ASIN folders). Enter a Target ASIN and click Load ASIN assets.`;
         if (statusSpan) statusSpan.textContent = msg;
         showToast(msg, summary.readyFolders ? 'success' : 'info');
         e.target.value = '';
         return;
       }
 
-      if (!state.browserFolder.asins.has(asin)) {
+      if (!state.browserFolder.asins.has(asin) && !state.browserFolder.mobileAsins.has(asin)) {
         const msg = `Scanned '${summary.rootName}' (${summary.readyFolders} ASIN folders ready), but no folder named ${asin} was found.`;
         if (statusSpan) statusSpan.textContent = msg;
         showToast(msg, 'info');
@@ -1888,11 +2180,25 @@ function initSlideManager() {
       showToast('Resolve all seven slide checks before publishing.', 'error');
       return;
     }
-    startBatch([asin], true);
+    const hasExisting = isValidRealRefKey(item.contentReferenceKey) || Boolean(item.liveOnAmazon);
+    const confirmed = await showConfirmDialog({
+      title: `Update ${asin}`,
+      message: hasExisting
+        ? `Update the existing Amazon A+ document for ${asin} (${item.contentReferenceKey || 'Live on Amazon'}) in place.`
+        : `Check Amazon for an existing A+ document on ${asin}: updates it in place if found, or creates a new one if missing.`,
+      confirmLabel: `Update ${asin}`,
+      showPublishMode: true,
+      meta: [
+        { label: 'Target ASIN', value: asin },
+        { label: 'Current Ref Key', value: item.contentReferenceKey || 'Will check Amazon' }
+      ]
+    });
+    if (confirmed) startBatch([asin], true);
   });
 }
 
 function getSlideMatchPriority(fileName) {
+  if (/mobile/i.test(fileName)) return null;
   for (let slideNum = 1; slideNum <= 7; slideNum++) {
     const patterns = [
       new RegExp('^A\\s*\\+\\s*0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
@@ -1912,10 +2218,39 @@ function getSlideMatchPriority(fileName) {
   return null;
 }
 
+function getMobileSlideMatchPriority(fileName) {
+  for (let slideNum = 1; slideNum <= 7; slideNum++) {
+    const patterns = [
+      new RegExp('^mobile[-_ ]?A\\s*\\+\\s*0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^mobile[-_ ]?A[-_]?0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^mobile[-_ ]?(?:Slide|Banner|Img|Image|Module|PT)[-_ ]?0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^mobile[-_ ]?0?' + slideNum + '(?:[-_ ].*)?\\.(jpe?g|png)$', 'i'),
+      new RegExp('^m[-_ ]?A\\s*\\+\\s*0?' + slideNum + '\\.(jpe?g|png)$', 'i'),
+      new RegExp('^A\\s*\\+\\s*0?' + slideNum + '[-_ ]?mobile\\.(jpe?g|png)$', 'i')
+    ];
+    for (let priority = 0; priority < patterns.length; priority++) {
+      if (patterns[priority].test(fileName)) {
+        return { slideNum, priority };
+      }
+    }
+  }
+  return null;
+}
+
 function indexBrowserFolderFiles(files) {
   const asinCandidates = new Map();
+  const mobileCandidates = new Map();
   const allFolders = new Set();
   let rootName = '';
+
+  const upsertCandidate = (map, key, match, file, depth) => {
+    if (!map.has(key)) map.set(key, new Map());
+    const slideMap = map.get(key);
+    const existing = slideMap.get(match.slideNum);
+    if (!existing || depth < existing.depth || (depth === existing.depth && match.priority < existing.priority)) {
+      slideMap.set(match.slideNum, { file, depth, priority: match.priority });
+    }
+  };
 
   for (const file of files) {
     const relPath = String(file.webkitRelativePath || file.name || '');
@@ -1929,8 +2264,12 @@ function indexBrowserFolderFiles(files) {
     }
 
     if (!/\.(jpe?g|png)$/i.test(file.name)) continue;
-    const match = getSlideMatchPriority(file.name);
-    if (!match) continue;
+
+    const parentParts = parts.slice(0, -1);
+    const isMobileSubdir = parentParts.some(p => /^mobile$/i.test(p));
+    const mobMatch = getMobileSlideMatchPriority(file.name) || (isMobileSubdir ? getSlideMatchPriority(file.name) : null);
+    const deskMatch = (!mobMatch && !isMobileSubdir) ? getSlideMatchPriority(file.name) : null;
+    if (!mobMatch && !deskMatch) continue;
 
     let folderKey = '';
     let depth = 0;
@@ -1942,42 +2281,48 @@ function indexBrowserFolderFiles(files) {
       }
     }
     if (!folderKey) {
-      folderKey = (parts.length >= 3 ? parts[parts.length - 2] : parts[0] || '').toUpperCase();
+      const nonMobileParent = parentParts.slice().reverse().find(p => !/^mobile$/i.test(p)) || '';
+      folderKey = nonMobileParent.toUpperCase();
       depth = 0;
     }
     if (!folderKey) continue;
 
     allFolders.add(folderKey);
-    if (!asinCandidates.has(folderKey)) asinCandidates.set(folderKey, new Map());
-    const slideMap = asinCandidates.get(folderKey);
-    const existing = slideMap.get(match.slideNum);
-    if (!existing || depth < existing.depth || (depth === existing.depth && match.priority < existing.priority)) {
-      slideMap.set(match.slideNum, { file, depth, priority: match.priority });
-    }
+    if (deskMatch) upsertCandidate(asinCandidates, folderKey, deskMatch, file, depth);
+    if (mobMatch) upsertCandidate(mobileCandidates, folderKey, mobMatch, file, depth);
   }
 
-  const asins = new Map();
-  let readyFolders = 0;
-  let completeFolders = 0;
-  for (const [key, slideEntryMap] of asinCandidates.entries()) {
-    const fileMap = new Map();
-    for (const [slideNum, entry] of slideEntryMap.entries()) {
-      fileMap.set(slideNum, entry.file);
+  const finalizeMap = (candidatesMap) => {
+    const finalized = new Map();
+    let readyCount = 0;
+    let completeCount = 0;
+    for (const [key, slideEntryMap] of candidatesMap.entries()) {
+      const fileMap = new Map();
+      for (const [slideNum, entry] of slideEntryMap.entries()) {
+        fileMap.set(slideNum, entry.file);
+      }
+      if (fileMap.size > 0) {
+        finalized.set(key, fileMap);
+        readyCount++;
+        if (fileMap.size === 7) completeCount++;
+      }
     }
-    if (fileMap.size > 0) {
-      asins.set(key, fileMap);
-      readyFolders++;
-      if (fileMap.size === 7) completeFolders++;
-    }
-  }
+    return { finalized, readyCount, completeCount };
+  };
 
-  const totalFolders = Math.max(allFolders.size, readyFolders);
+  const deskSummary = finalizeMap(asinCandidates);
+  const mobSummary = finalizeMap(mobileCandidates);
+  const totalFolders = Math.max(allFolders.size, deskSummary.readyCount, mobSummary.readyCount);
+
   state.browserFolder = {
     rootName: rootName || 'Selected folder',
     totalFolders,
-    readyFolders,
-    completeFolders,
-    asins
+    readyFolders: deskSummary.readyCount,
+    completeFolders: deskSummary.completeCount,
+    mobileReadyFolders: mobSummary.readyCount,
+    mobileCompleteFolders: mobSummary.completeCount,
+    asins: deskSummary.finalized,
+    mobileAsins: mobSummary.finalized
   };
 
   // Show selected folder name on dashboard path chip without overwriting full host paths in settings
@@ -1989,19 +2334,23 @@ function indexBrowserFolderFiles(files) {
 
   const badge = document.getElementById('assetsDirStatusBadge');
   if (badge) {
-    badge.textContent = readyFolders > 0
-      ? `Browser Ready (${completeFolders} full · ${readyFolders} ASINs)`
-      : 'Browser Folder Empty';
-    badge.className = readyFolders > 0 ? 'pill-badge pill-approved' : 'pill-badge pill-draft';
+    if (deskSummary.readyCount > 0) {
+      const mobTag = mobSummary.completeCount > 0 ? ` · ${mobSummary.completeCount} mobile` : '';
+      badge.textContent = `Browser Ready (${deskSummary.completeCount} full · ${deskSummary.readyCount} ASINs${mobTag})`;
+      badge.className = 'pill-badge pill-approved';
+    } else {
+      badge.textContent = 'Browser Folder Empty';
+      badge.className = 'pill-badge pill-draft';
+    }
   }
 
   const callout = document.getElementById('assetsDirScanCallout');
   if (callout) {
     callout.style.display = 'block';
-    callout.className = `status-callout ${readyFolders > 0 ? 'success' : 'warning'}`;
+    callout.className = `status-callout ${deskSummary.readyCount > 0 ? 'success' : 'warning'}`;
     const catalogMatches = state.folderSync.readyAsins.length + state.folderSync.incompleteAsins.length;
     const matchText = state.allListings?.length ? `; ${catalogMatches} match loaded catalog listings` : '';
-    callout.textContent = `Scanned local folder '${state.browserFolder.rootName}' in browser: ${totalFolders} folders found, ${readyFolders} with slide images (${completeFolders} have all 7 slides${matchText}).`;
+    callout.textContent = `Scanned local folder '${state.browserFolder.rootName}' in browser: ${totalFolders} folders found, ${deskSummary.completeCount} desktop 7/7 sets & ${mobSummary.completeCount} mobile 7/7 sets (${deskSummary.readyCount} ASINs with slides${matchText}).`;
   }
 
   if (state.allListings?.length) {
@@ -2015,36 +2364,36 @@ async function loadAsinSlidesFromBrowserFolder(asin) {
   const cleanAsin = String(asin || '').trim().toUpperCase();
   const statusSpan = document.getElementById('loadLocalSlidesStatus');
   const fileMap = state.browserFolder?.asins?.get(cleanAsin);
-  if (!fileMap || fileMap.size === 0) return 0;
+  const mobileFileMap = state.browserFolder?.mobileAsins?.get(cleanAsin);
+  if ((!fileMap || fileMap.size === 0) && (!mobileFileMap || mobileFileMap.size === 0)) return 0;
 
   if (statusSpan) {
     statusSpan.textContent = `Loading slides for ${cleanAsin} from '${state.browserFolder.rootName}'…`;
     statusSpan.style.color = '';
   }
 
-  state.uploadedSlides = {};
-  state.uploadedSlidesAsin = cleanAsin;
-  state.localSlides = {};
-  state.localSlidesAsin = null;
+  clearSlideSlotPreviews(cleanAsin);
 
-  for (let index = 1; index <= 7; index++) {
-    const preview = document.getElementById(`preview${index}`);
-    if (preview) renderSlidePreview(preview, '', '', 'No image selected');
-  }
-
-  let loadedCount = 0;
+  let desktopCount = 0;
+  let mobileCount = 0;
   for (let slideNum = 1; slideNum <= 7; slideNum++) {
-    const file = fileMap.get(slideNum);
+    const file = fileMap?.get(slideNum);
     if (file) {
-      await handleFileSelect(slideNum, file);
-      loadedCount++;
+      await handleFileSelect(slideNum, file, 'desktop');
+      desktopCount++;
+    }
+    const mobileFile = mobileFileMap?.get(slideNum);
+    if (mobileFile) {
+      await handleFileSelect(slideNum, mobileFile, 'mobile');
+      mobileCount++;
     }
   }
 
   if (statusSpan) {
-    statusSpan.textContent = `Loaded ${loadedCount} slide files for ${cleanAsin} from '${state.browserFolder.rootName}'. Run preflight before publishing.`;
+    const mobileNote = mobileCount > 0 ? ` + ${mobileCount} mobile` : ' (no mobile files · desktop fallback)';
+    statusSpan.textContent = `Loaded ${desktopCount} desktop${mobileNote} slides for ${cleanAsin} from '${state.browserFolder.rootName}'. Run preflight before publishing.`;
   }
-  return loadedCount;
+  return desktopCount + mobileCount;
 }
 
 function renderSlidePreview(preview, src, fileName, detail) {
@@ -2068,60 +2417,97 @@ async function validateSlideAssets() {
   const asin = document.getElementById('slideManagerAsinInput').value.trim().toUpperCase();
   const baseDir = document.getElementById('slideManagerBaseDirInput').value.trim();
   const tier = document.getElementById('aplusContentTier').value;
-  const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
-  const maxHeight = 600;
+  const minWidth = tier === 'PREMIUM' ? 1464 : 970;
+  const minHeight = tier === 'PREMIUM' ? 600 : 300;
+  const supportsMobile = tier === 'PREMIUM';
   const maxBytes = 2 * 1024 * 1024;
 
   let uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
   let localSlides = state.localSlidesAsin === asin ? state.localSlides : {};
-  if (Object.keys(uploadedSlides).length === 0 && Object.keys(localSlides).length === 0 && ASIN_REGEX.test(asin)) {
-    if (state.browserFolder?.asins?.has(asin)) {
+  let uploadedMobile = state.uploadedMobileSlidesAsin === asin ? state.uploadedMobileSlides : {};
+  let localMobile = state.localMobileSlidesAsin === asin ? state.localMobileSlides : {};
+
+  const hasAnyLoaded = Object.keys(uploadedSlides).length > 0 || Object.keys(localSlides).length > 0
+    || Object.keys(uploadedMobile).length > 0 || Object.keys(localMobile).length > 0;
+
+  if (!hasAnyLoaded && ASIN_REGEX.test(asin)) {
+    if (state.browserFolder?.asins?.has(asin) || state.browserFolder?.mobileAsins?.has(asin)) {
       await loadAsinSlidesFromBrowserFolder(asin);
       uploadedSlides = state.uploadedSlidesAsin === asin ? state.uploadedSlides : {};
+      uploadedMobile = state.uploadedMobileSlidesAsin === asin ? state.uploadedMobileSlides : {};
     } else if (!state.isVercel) {
       const query = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
       const response = await fetch(`/api/asin-slides/${encodeURIComponent(asin)}${query}`);
       if (!response.ok) throw new Error(`Asset request failed (${response.status})`);
       const data = await response.json();
       localSlides = Object.fromEntries((data.slides || []).filter(slide => slide.slideIndex >= 1 && slide.slideIndex <= 7).map(slide => [slide.slideIndex, slide]));
+      localMobile = Object.fromEntries((data.mobileSlides || []).filter(slide => slide.slideIndex >= 1 && slide.slideIndex <= 7).map(slide => [slide.slideIndex, slide]));
       state.localSlides = localSlides;
       state.localSlidesAsin = asin;
+      state.localMobileSlides = localMobile;
+      state.localMobileSlidesAsin = asin;
     }
   }
 
-  const results = await Promise.all(Array.from({ length: 7 }, async (_, index) => {
-    const slideIndex = index + 1;
-    const uploaded = uploadedSlides[slideIndex];
-    const local = localSlides[slideIndex];
+  const checkSingleAsset = async (uploaded, local, reqMinW, reqMinH) => {
     const fileName = uploaded?.name || local?.fileName || '';
     const size = uploaded?.size ?? local?.size ?? 0;
     let width = uploaded?.width || 0;
     let height = uploaded?.height || 0;
     const supported = uploaded ? Boolean(uploaded.dataBase64) : Boolean(local && /\.(jpe?g|png)$/i.test(fileName));
 
-    if (local && !uploaded && local.url && !width && !height) {
+    if (local && !uploaded && local.url && (!width || !height)) {
       const dimensions = await readImageDimensions(local.url);
       width = dimensions.width;
       height = dimensions.height;
     }
 
     const issues = [];
-    if (!uploaded && !local) issues.push('Missing image');
-    else if (!supported) issues.push('Unsupported or unreadable image');
-    else {
+    if (!uploaded && !local) {
+      issues.push('Missing image');
+    } else if (!supported) {
+      issues.push('Unsupported or unreadable image');
+    } else {
       if (!width || !height) issues.push('Dimensions unavailable');
-      else if (width > maxWidth || height > maxHeight) issues.push(`Exceeds ${maxWidth} × ${maxHeight}px limit`);
+      else if (width < reqMinW || height < reqMinH) issues.push(`Below ${reqMinW} × ${reqMinH}px minimum`);
       if (size > maxBytes) issues.push('Output exceeds 2 MB');
     }
 
+    return { fileName, width, height, size, issues, present: Boolean(uploaded || local) };
+  };
+
+  const results = await Promise.all(Array.from({ length: 7 }, async (_, index) => {
+    const slideIndex = index + 1;
+    const desktopCheck = await checkSingleAsset(uploadedSlides[slideIndex], localSlides[slideIndex], minWidth, minHeight);
+    const mobileCheck = supportsMobile
+      ? await checkSingleAsset(uploadedMobile[slideIndex], localMobile[slideIndex], 600, 450)
+      : { present: false, issues: [] };
+
+    const allIssues = [...desktopCheck.issues];
+    let mobileSummary = supportsMobile ? 'Mobile: desktop fallback' : 'Mobile: N/A (Standard)';
+    if (supportsMobile && mobileCheck.present) {
+      if (mobileCheck.issues.length > 0) {
+        allIssues.push(`Mobile (${mobileCheck.fileName}): ${mobileCheck.issues.join(', ')}`);
+        mobileSummary = `Mobile invalid (${mobileCheck.issues.join(', ')})`;
+      } else {
+        mobileSummary = `Mobile: ${mobileCheck.width} × ${mobileCheck.height}px · ${(mobileCheck.size / 1024).toFixed(0)} KB`;
+      }
+    }
+
+    const desktopSummary = desktopCheck.issues.length === 0
+      ? `Desktop: ${desktopCheck.width} × ${desktopCheck.height}px · ${(desktopCheck.size / 1024).toFixed(0)} KB`
+      : `Desktop: ${desktopCheck.issues.join(' · ')}`;
+
     return {
       slideIndex,
-      fileName,
-      width,
-      height,
-      size,
-      valid: issues.length === 0,
-      message: issues.length ? issues.join(' · ') : `${width} × ${height}px · ${(size / 1024).toFixed(0)} KB`
+      fileName: desktopCheck.fileName,
+      mobileFileName: mobileCheck.fileName || '',
+      hasMobile: Boolean(supportsMobile && mobileCheck.present && mobileCheck.issues.length === 0),
+      width: desktopCheck.width,
+      height: desktopCheck.height,
+      size: desktopCheck.size,
+      valid: allIssues.length === 0,
+      message: `${desktopSummary} | ${mobileSummary}`
     };
   }));
 
@@ -2135,7 +2521,8 @@ async function validateSlideAssets() {
     icon.textContent = result.valid ? '✓' : '—';
     const details = document.createElement('div');
     const title = document.createElement('strong');
-    title.textContent = `Slide ${result.slideIndex}${result.fileName ? ` · ${result.fileName}` : ''}`;
+    const mobTag = result.mobileFileName ? ` + ${result.mobileFileName}` : '';
+    title.textContent = `Slide ${result.slideIndex}${result.fileName ? ` · ${result.fileName}${mobTag}` : ''}`;
     const message = document.createElement('p');
     message.textContent = result.message;
     details.append(title, message);
@@ -2144,8 +2531,12 @@ async function validateSlideAssets() {
   });
 
   const validCount = results.filter(result => result.valid).length;
-  showToast(`${validCount} of 7 slide files meet the configured file checks.`, validCount === 7 ? 'success' : 'info');
-  return { results, validCount };
+  const mobileValidCount = results.filter(result => result.hasMobile).length;
+  const mobileSuffix = supportsMobile
+    ? (mobileValidCount > 0 ? ` (${mobileValidCount}/7 mobile assets ready)` : ' (using desktop fallback on mobile)')
+    : '';
+  showToast(`${validCount} of 7 slides meet requirements${mobileSuffix}.`, validCount === 7 ? 'success' : 'info');
+  return { results, validCount, mobileValidCount };
 }
 
 function readImageDimensions(src) {
@@ -2167,7 +2558,7 @@ function isSupportedImageFile(file) {
 /**
  * Downscale/compress images only when needed so already-optimized assets preserve exact crispness.
  */
-function compressImageFile(file, maxWidth = 1464, maxHeight = 600, quality = 0.85, maxRawPassthroughBytes = 300 * 1024) {
+function compressImageFile(file, maxWidth = 1464, maxHeight = 600, quality = 0.85, maxRawPassthroughBytes = 300 * 1024, minWidth = 0, minHeight = 0) {
   return new Promise((resolve) => {
     if (!isSupportedImageFile(file)) {
       return resolve({ dataBase64: null, size: 0, originalSize: file ? file.size : 0, width: 0, height: 0 });
@@ -2194,9 +2585,15 @@ function compressImageFile(file, maxWidth = 1464, maxHeight = 600, quality = 0.8
         }
 
         if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
+          const rawRatio = Math.min(maxWidth / width, maxHeight / height);
+          const floorRatio = (minWidth && minHeight && width >= minWidth && height >= minHeight)
+            ? Math.max(minWidth / width, minHeight / height)
+            : 0;
+          const ratio = Math.min(1, Math.max(rawRatio, floorRatio));
+          if (ratio < 1) {
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
         }
 
         const canvas = document.createElement('canvas');
@@ -2228,35 +2625,47 @@ function compressImageFile(file, maxWidth = 1464, maxHeight = 600, quality = 0.8
   });
 }
 
-async function handleFileSelect(slideNum, file) {
+async function handleFileSelect(slideNum, file, variant = 'desktop') {
+  const isMobile = variant === 'mobile';
   const currentAsin = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase();
   if (!ASIN_REGEX.test(currentAsin || '')) {
     showToast('Enter a target ASIN before selecting slide assets.', 'error');
     return;
   }
-  if (state.uploadedSlidesAsin !== currentAsin) state.uploadedSlides = {};
-  state.uploadedSlidesAsin = currentAsin;
-  if (!state.uploadedSlides) state.uploadedSlides = {};
-  const preview = document.getElementById(`preview${slideNum}`);
+
+  const tier = document.getElementById('aplusContentTier')?.value || 'PREMIUM';
+  if (isMobile && tier === 'STANDARD') {
+    showToast('Switch tier to Premium A+ to attach mobile-specific images.', 'info');
+    return;
+  }
+
+  const stateKey = isMobile ? 'uploadedMobileSlides' : 'uploadedSlides';
+  const asinKey = isMobile ? 'uploadedMobileSlidesAsin' : 'uploadedSlidesAsin';
+  if (state[asinKey] !== currentAsin) state[stateKey] = {};
+  state[asinKey] = currentAsin;
+  if (!state[stateKey]) state[stateKey] = {};
+
+  const preview = document.getElementById(isMobile ? `mobilePreview${slideNum}` : `preview${slideNum}`);
   if (!isSupportedImageFile(file)) {
     showToast('Choose a JPEG or PNG image.', 'error');
     return;
   }
   if (preview) renderSlidePreview(preview, '', file.name, 'Preparing image…');
 
-  const tier = document.getElementById('aplusContentTier')?.value || 'PREMIUM';
-  const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
-  const maxHeight = 600;
+  const maxWidth = isMobile ? 600 : (tier === 'PREMIUM' ? 1464 : 970);
+  const maxHeight = isMobile ? 900 : 600;
+  const minWidth = isMobile ? 600 : (tier === 'PREMIUM' ? 1464 : 970);
+  const minHeight = isMobile ? 450 : (tier === 'PREMIUM' ? 600 : 300);
 
-  const res = await compressImageFile(file, maxWidth, maxHeight, 0.85);
+  const res = await compressImageFile(file, maxWidth, maxHeight, 0.85, 300 * 1024, minWidth, minHeight);
   if (!res.dataBase64) {
-    delete state.uploadedSlides[slideNum];
+    delete state[stateKey][slideNum];
     if (preview) renderSlidePreview(preview, '', file.name, 'The image could not be read. Choose another file.');
     showToast(`Could not read ${file.name}. Choose another image.`, 'error');
     return;
   }
 
-  state.uploadedSlides[slideNum] = {
+  state[stateKey][slideNum] = {
     slideIndex: parseInt(slideNum, 10),
     name: file.name,
     size: res.size,
@@ -2311,6 +2720,18 @@ function setQueueRunningUi(running, activeLabel = '') {
 function initBulkQueue() {
   document.getElementById('startBulkReadyBtn')?.addEventListener('click', handlePublishAllReady);
 
+  document.getElementById('queueReportFilters')?.querySelectorAll('[data-report-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.queueReportFilter = btn.getAttribute('data-report-filter') || 'ALL';
+      document.querySelectorAll('#queueReportFilters [data-report-filter]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderQueueReport();
+    });
+  });
+
+  document.getElementById('downloadQueueReportBtn')?.addEventListener('click', exportQueueReportCsv);
+
   document.getElementById('startBulkAllBtn').addEventListener('click', async () => {
     const uniqueAsins = Array.from(new Set(
       (state.allListings || [])
@@ -2320,9 +2741,10 @@ function initBulkQueue() {
     if (!uniqueAsins.length) return showToast('Load a catalog before starting a bulk update.', 'error');
 
     const confirmed = await showConfirmDialog({
-      title: `Publish full catalog (${uniqueAsins.length} ASINs)`,
-      message: `Attempt publication for all ${uniqueAsins.length} unique catalog ASINs? Any ASIN without all 7 slides will fail unless skipped via "Publish Ready Only".`,
-      confirmLabel: 'Publish full catalog',
+      title: `Update full catalog (${uniqueAsins.length} ASINs)`,
+      message: `Check Amazon SP-API for each of the ${uniqueAsins.length} catalog ASINs: existing A+ documents will be updated in place, and missing ASINs will have a new A+ created (unless Create New mode is chosen).`,
+      confirmLabel: 'Update catalog',
+      showPublishMode: true,
       meta: [
         { label: 'Total Unique ASINs', value: String(uniqueAsins.length) },
         { label: 'Mode', value: state.isSandbox ? 'Sandbox Simulation' : 'Live Amazon SP-API' }
@@ -2373,6 +2795,18 @@ function initBulkQueue() {
     queueType.addEventListener('change', event => { slideType.value = event.target.value; });
   }
 
+  const slideModeEl = document.getElementById('slidePublishMode');
+  const queueModeEl = document.getElementById('queuePublishMode');
+  const syncPublishMode = val => {
+    const norm = String(val || 'UPDATE').toUpperCase() === 'CREATE_NEW' ? 'CREATE_NEW' : 'UPDATE';
+    state.publishMode = norm;
+    if (slideModeEl) slideModeEl.value = norm;
+    if (queueModeEl) queueModeEl.value = norm;
+  };
+  slideModeEl?.addEventListener('change', e => syncPublishMode(e.target.value));
+  queueModeEl?.addEventListener('change', e => syncPublishMode(e.target.value));
+  syncPublishMode(queueModeEl?.value || state.publishMode || 'UPDATE');
+
   const slideTier = document.getElementById('aplusContentTier');
   const queueTier = document.getElementById('queueAplusTier');
   if (slideTier && queueTier) {
@@ -2383,6 +2817,14 @@ function initBulkQueue() {
       if (queueType) queueType.disabled = value === 'STANDARD';
       const dimensions = value === 'PREMIUM' ? '1464 × 600 px' : '970 × 600 px';
       document.querySelectorAll('.slide-dim').forEach(label => { label.textContent = dimensions; });
+      const isStandard = value === 'STANDARD';
+      document.querySelectorAll('.slide-variant-mobile').forEach(block => {
+        block.classList.toggle('is-disabled', isStandard);
+        const dz = block.querySelector('.slide-dropzone-mobile');
+        const input = block.querySelector('.file-input');
+        if (dz) dz.setAttribute('aria-disabled', String(isStandard));
+        if (input) input.disabled = isStandard;
+      });
     };
     slideTier.addEventListener('change', event => syncTier(event.target.value));
     queueTier.addEventListener('change', event => syncTier(event.target.value));
@@ -2391,38 +2833,68 @@ function initBulkQueue() {
   pollBatchStatus();
 }
 
-async function buildCompressedClientSlidesForAsin(asin, tier) {
+async function buildCompressedClientSlidesForAsin(asin, tier, { includeMobile = true } = {}) {
   const cleanAsin = String(asin || '').trim().toUpperCase();
   const fileMap = state.browserFolder?.asins?.get(cleanAsin);
   if (!fileMap || fileMap.size === 0) return null;
 
+  const mobileFileMap = includeMobile && tier === 'PREMIUM'
+    ? state.browserFolder?.mobileAsins?.get(cleanAsin)
+    : null;
+  const hasMobile = Boolean(mobileFileMap && mobileFileMap.size > 0);
+
   const maxWidth = tier === 'PREMIUM' ? 1464 : 970;
   const maxHeight = 600;
-  const qualities = [0.85, 0.72, 0.58];
+  const minWidth = tier === 'PREMIUM' ? 1464 : 970;
+  const minHeight = tier === 'PREMIUM' ? 600 : 300;
+  const qualities = [0.85, 0.72, 0.58, 0.45];
+  const maxRawPassthroughBytes = hasMobile ? 140 * 1024 : 300 * 1024;
 
   for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
     const quality = qualities[qIdx];
-    const slides = [];
+    const clientSlides = [];
+    const mobileClientSlides = [];
+
     for (let slideNum = 1; slideNum <= 7; slideNum++) {
       const file = fileMap.get(slideNum);
       if (!file) {
         throw new Error(`Slide ${slideNum} is missing for ${cleanAsin} in '${state.browserFolder.rootName}'.`);
       }
-      const compressed = await compressImageFile(file, maxWidth, maxHeight, quality);
+      const compressed = await compressImageFile(file, maxWidth, maxHeight, quality, maxRawPassthroughBytes, minWidth, minHeight);
       if (!compressed.dataBase64) {
         throw new Error(`Slide ${slideNum} (${file.name}) is not a readable JPEG or PNG image.`);
       }
-      slides.push({
+      clientSlides.push({
         slideIndex: slideNum,
         name: file.name,
         size: compressed.size,
+        width: compressed.width,
+        height: compressed.height,
         dataBase64: compressed.dataBase64
       });
+
+      if (hasMobile) {
+        const mobFile = mobileFileMap.get(slideNum);
+        if (mobFile) {
+          const mobCompressed = await compressImageFile(mobFile, 600, 900, quality, maxRawPassthroughBytes, 600, 450);
+          if (!mobCompressed.dataBase64) {
+            throw new Error(`Mobile slide ${slideNum} (${mobFile.name}) is not a readable JPEG or PNG image.`);
+          }
+          mobileClientSlides.push({
+            slideIndex: slideNum,
+            name: mobFile.name,
+            size: mobCompressed.size,
+            width: mobCompressed.width,
+            height: mobCompressed.height,
+            dataBase64: mobCompressed.dataBase64
+          });
+        }
+      }
     }
 
-    const approxPayloadBytes = JSON.stringify(slides).length;
-    if (approxPayloadBytes <= 3.5 * 1024 * 1024 || qIdx === qualities.length - 1) {
-      return slides;
+    const approxPayloadBytes = JSON.stringify({ clientSlides, mobileClientSlides }).length;
+    if (!state.isVercel || approxPayloadBytes <= 3.5 * 1024 * 1024 || qIdx === qualities.length - 1) {
+      return { clientSlides, mobileClientSlides };
     }
   }
   return null;
@@ -2437,7 +2909,147 @@ function updateClientCatalogAsin(asin, updatedFields) {
   });
 }
 
-async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, premiumType, includeHeadline, activeCreds, baseDir }) {
+function isValidRealRefKey(refKey) {
+  const s = String(refKey || '').trim();
+  return Boolean(s && !s.startsWith('aplus_ref_') && s !== 'sandbox-simulation');
+}
+
+function getPublishModeLabel(mode) {
+  return String(mode || 'UPDATE').toUpperCase() === 'CREATE_NEW'
+    ? 'Create New Document (explicit)'
+    : 'Update Existing A+ (create if missing)';
+}
+
+function renderQueueReport() {
+  const card = document.getElementById('queueReportCard');
+  const tbody = document.getElementById('queueReportBody');
+  if (!card || !tbody) return;
+
+  const rows = Array.isArray(state.queueReport) ? state.queueReport : [];
+  const updatedCount = rows.filter(r => r.action === 'UPDATED_EXISTING').length;
+  const createdNewCount = rows.filter(r => ['CREATED_NEW_MISSING', 'CREATED_NEW_FORCED', 'CREATED_FROM_SHARED'].includes(r.action)).length;
+  const missingCreatedCount = rows.filter(r => r.action === 'CREATED_NEW_MISSING').length;
+  const failedCount = rows.filter(r => r.action === 'FAILED').length;
+
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(v);
+  };
+  setTxt('repAllCount', rows.length);
+  setTxt('repUpdatedCount', updatedCount);
+  setTxt('repCreatedNewCount', createdNewCount);
+  setTxt('repFailedCount', failedCount);
+
+  if (rows.length === 0) {
+    card.hidden = true;
+    tbody.replaceChildren();
+    return;
+  }
+
+  card.hidden = false;
+  const sub = document.getElementById('queueReportSubtitle');
+  if (sub) {
+    sub.textContent = `${updatedCount} updated existing · ${createdNewCount} created new (${missingCreatedCount} had no A+ on Amazon) · ${failedCount} failed`;
+  }
+
+  const filter = state.queueReportFilter || 'ALL';
+  const filtered = rows.filter(r => {
+    if (filter === 'UPDATED_EXISTING') return r.action === 'UPDATED_EXISTING';
+    if (filter === 'CREATED_NEW') return ['CREATED_NEW_MISSING', 'CREATED_NEW_FORCED', 'CREATED_FROM_SHARED'].includes(r.action);
+    if (filter === 'FAILED') return r.action === 'FAILED';
+    return true;
+  });
+
+  tbody.replaceChildren();
+  filtered.forEach(entry => {
+    const tr = document.createElement('tr');
+
+    const tdAsin = document.createElement('td');
+    tdAsin.dataset.label = 'ASIN';
+    const asinSpan = document.createElement('span');
+    asinSpan.className = 'asin-code';
+    asinSpan.textContent = entry.asin || '—';
+    tdAsin.append(asinSpan);
+
+    const tdSku = document.createElement('td');
+    tdSku.dataset.label = 'SKU';
+    const skuSpan = document.createElement('span');
+    skuSpan.className = 'sku-code';
+    skuSpan.textContent = entry.sku || '—';
+    tdSku.append(skuSpan);
+
+    const tdAction = document.createElement('td');
+    tdAction.dataset.label = 'Action';
+    const badge = document.createElement('span');
+    badge.className = 'pill-badge';
+    if (entry.action === 'UPDATED_EXISTING') {
+      badge.classList.add('pill-approved');
+      badge.textContent = 'Updated Existing';
+    } else if (entry.action === 'CREATED_NEW_MISSING') {
+      badge.classList.add('pill-submitted');
+      badge.textContent = 'Created New · Not on Amazon';
+    } else if (entry.action === 'CREATED_FROM_SHARED') {
+      badge.classList.add('pill-submitted');
+      badge.textContent = 'Created Dedicated (Shared)';
+    } else if (entry.action === 'CREATED_NEW_FORCED') {
+      badge.classList.add('pill-sandbox');
+      badge.textContent = 'Created New (Forced)';
+    } else {
+      badge.classList.add('pill-danger');
+      badge.textContent = 'Failed';
+    }
+    tdAction.append(badge);
+
+    const tdRef = document.createElement('td');
+    tdRef.dataset.label = 'Ref Key';
+    const refSpan = document.createElement('span');
+    refSpan.className = 'sku-code';
+    refSpan.textContent = entry.contentReferenceKey || '—';
+    tdRef.append(refSpan);
+
+    const tdReason = document.createElement('td');
+    tdReason.dataset.label = 'Details';
+    tdReason.className = 'queue-report-reason';
+    const mobNote = entry.mobilePublished ? ' [Desktop + Mobile]' : '';
+    tdReason.textContent = `${entry.actionReason || ''}${mobNote}`;
+
+    tr.append(tdAsin, tdSku, tdAction, tdRef, tdReason);
+    tbody.append(tr);
+  });
+}
+
+function exportQueueReportCsv() {
+  const rows = Array.isArray(state.queueReport) ? state.queueReport : [];
+  if (rows.length === 0) {
+    showToast('No execution report data available yet.', 'info');
+    return;
+  }
+  const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [['asin', 'sku', 'action', 'content_reference_key', 'previous_reference_key', 'mobile_published', 'details'].join(',')];
+  rows.forEach(r => {
+    lines.push([
+      esc(r.asin),
+      esc(r.sku),
+      esc(r.action),
+      esc(r.contentReferenceKey),
+      esc(r.previousContentReferenceKey),
+      r.mobilePublished ? 'YES' : 'NO',
+      esc(r.actionReason)
+    ].join(','));
+  });
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aplus_run_report_${new Date().toISOString().split('T')[0]}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Downloaded run report (${rows.length} rows).`, 'success');
+}
+
+async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, premiumType, includeHeadline, publishMode = 'UPDATE', activeCreds, baseDir }) {
   const uniqueTargetAsins = Array.from(new Set(targetAsins.map(a => String(a || '').trim().toUpperCase()).filter(Boolean)));
   const catalogMap = new Map();
   (state.allListings || []).forEach(item => {
@@ -2452,60 +3064,110 @@ async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, pr
 
   state.clientBatchRunning = true;
   state.clientBatchCancelRequested = false;
+  state.queueReport = [];
+  state.queueReportFilter = 'ALL';
+  renderQueueReport();
 
   setQueueRunningUi(true, `Running 0/${uniqueTargetAsins.length}`);
   document.getElementById('terminalLog').replaceChildren();
   document.getElementById('queueProgressBar').style.width = '0%';
   document.getElementById('queueProgressText').textContent = `0 / ${uniqueTargetAsins.length} completed (0%)`;
   document.getElementById('queueEstimatedTime').textContent = 'Estimate available after the first listing';
-  ['qProcessed', 'qSuccess', 'qFailed'].forEach(id => { document.getElementById(id).textContent = '0'; });
+  ['qProcessed', 'qSuccess', 'qUpdatedExisting', 'qCreatedNew', 'qFailed'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = '0';
+  });
 
   const startTime = Date.now();
   let processed = 0;
   let successful = 0;
+  let updatedExistingCount = 0;
+  let createdNewCount = 0;
   let failed = 0;
 
-  appendLog(`Publication queue started for ${uniqueTargetAsins.length} unique ASIN${uniqueTargetAsins.length === 1 ? '' : 's'}.`, 'info');
+  appendLog(`Publication queue started for ${uniqueTargetAsins.length} unique ASIN${uniqueTargetAsins.length === 1 ? '' : 's'} · Mode: ${getPublishModeLabel(publishMode)}.`, 'info');
   if (state.browserFolder?.rootName) {
     appendLog(`Using selected folder '${state.browserFolder.rootName}' (${state.browserFolder.completeFolders} full 7-slide sets).`, 'info');
   }
 
   try {
+    if (publishMode === 'UPDATE' && !state.isSandbox) {
+      const missingKeys = uniqueTargetAsins.some(a => !isValidRealRefKey(catalogMap.get(a)?.contentReferenceKey));
+      if (!state.hasSyncedAmazonThisSession && missingKeys) {
+        appendLog('Checking Amazon SP-API for existing A+ documents before updating...', 'info');
+        setQueueRunningUi(true, 'Checking Amazon A+…');
+        const syncRes = await syncLiveAmazonCatalog({ source: 'queue', silentToast: true });
+        (state.allListings || []).forEach(item => {
+          const a = String(item.asin || '').trim().toUpperCase();
+          if (a) catalogMap.set(a, item);
+        });
+        if (syncRes?.success) {
+          const matchedTargetCount = uniqueTargetAsins.filter(a => isValidRealRefKey(catalogMap.get(a)?.contentReferenceKey)).length;
+          appendLog(`Amazon pre-check complete: ${matchedTargetCount} target ASIN(s) matched existing A+; ${Math.max(0, uniqueTargetAsins.length - matchedTargetCount)} not found (will create new).`, 'info');
+        } else {
+          appendLog(`Amazon pre-check warning (${syncRes?.error || 'unavailable'}); verifying each ASIN individually.`, 'warning');
+        }
+      }
+    }
+
     for (let i = 0; i < uniqueTargetAsins.length; i++) {
       if (state.clientBatchCancelRequested) break;
 
       const asin = uniqueTargetAsins[i];
       const listing = catalogMap.get(asin);
-      setQueueRunningUi(true, `Publishing ${asin} (${i + 1}/${uniqueTargetAsins.length})`);
+      setQueueRunningUi(true, `Processing ${asin} (${i + 1}/${uniqueTargetAsins.length})`);
       appendLog(`[${new Date().toLocaleTimeString()}] Processing ${asin} (${listing?.sku || 'SKU unavailable'}).`, 'info');
 
       try {
         let clientSlides;
+        let mobileClientSlides;
+        const canSendMobile = tier === 'PREMIUM' && ['PREMIUM_FULL_BACKGROUND_IMAGE', 'PREMIUM_FULL_BACKGROUND_TEXT'].includes(premiumType);
+
         if (includeClientSlides && uniqueTargetAsins.length === 1 && state.uploadedSlidesAsin === asin && Object.keys(state.uploadedSlides).length) {
           clientSlides = Object.values(state.uploadedSlides).map(slide => ({
             slideIndex: slide.slideIndex,
             name: slide.name,
             size: slide.size,
+            width: slide.width,
+            height: slide.height,
             dataBase64: slide.dataBase64
           }));
+          if (canSendMobile && state.uploadedMobileSlidesAsin === asin && Object.keys(state.uploadedMobileSlides || {}).length) {
+            mobileClientSlides = Object.values(state.uploadedMobileSlides).map(slide => ({
+              slideIndex: slide.slideIndex,
+              name: slide.name,
+              size: slide.size,
+              width: slide.width,
+              height: slide.height,
+              dataBase64: slide.dataBase64
+            }));
+          }
         } else if (state.browserFolder?.asins?.has(asin)) {
-          clientSlides = await buildCompressedClientSlidesForAsin(asin, tier);
+          const built = await buildCompressedClientSlidesForAsin(asin, tier, { includeMobile: canSendMobile });
+          if (built) {
+            clientSlides = built.clientSlides;
+            mobileClientSlides = built.mobileClientSlides;
+          }
         } else if (state.browserFolder?.asins?.size > 0) {
           throw new Error(`Flagged: ${asin} was not found in selected folder '${state.browserFolder.rootName}'.`);
         }
 
         const payloadObj = {
           asin,
-          credentials: activeCreds.clientId ? activeCreds : undefined,
+          credentials: activeCreds,
+          publishMode,
+          existingContentReferenceKey: listing?.contentReferenceKey || null,
+          existingChecked: Boolean(state.hasSyncedAmazonThisSession),
           clientSlides,
+          mobileClientSlides: mobileClientSlides?.length ? mobileClientSlides : undefined,
           tier,
           premiumType,
           includeHeadline,
           baseDir,
-          listing: listing ? { asin: listing.asin, sku: listing.sku, title: listing.title, status: listing.status, liveOnAmazon: listing.liveOnAmazon, slideCount: listing.slideCount } : undefined
+          listing: listing ? { asin: listing.asin, sku: listing.sku, title: listing.title, status: listing.status, liveOnAmazon: listing.liveOnAmazon, contentReferenceKey: listing.contentReferenceKey, slideCount: listing.slideCount } : undefined
         };
         const payloadStr = JSON.stringify(payloadObj);
-        if (payloadStr.length > 4 * 1024 * 1024) {
+        if (state.isVercel && payloadStr.length > 4 * 1024 * 1024) {
           const mb = (payloadStr.length / (1024 * 1024)).toFixed(1);
           throw new Error(`The request for ${asin} is ${mb} MB, exceeding the 4 MB serverless limit.`);
         }
@@ -2519,24 +3181,50 @@ async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, pr
         if (!res.ok) throw new Error(data.message || data.error || `Request failed (${res.status})`);
 
         if (Array.isArray(data.logs)) {
-          data.logs.slice(1).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : 'info'));
+          data.logs.slice(1).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : (/not on Amazon -> created new/i.test(line) ? 'warning' : 'info')));
         }
 
         if (data.item) {
+          try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
           updateClientCatalogAsin(asin, data.item);
         }
+
+        const action = data.success ? (data.action || 'UPDATED_EXISTING') : 'FAILED';
+        const actionReason = data.actionReason || data.error || '';
+
         if (data.success) {
           successful++;
+          if (action === 'UPDATED_EXISTING') updatedExistingCount++;
+          else createdNewCount++;
         } else {
           failed++;
           if (!data.logs?.some(l => /failed/i.test(l))) {
             appendLog(`${asin} failed: ${data.error || 'Unknown publish error'}`, 'error');
           }
         }
+
+        state.queueReport.push({
+          asin,
+          sku: listing?.sku || '',
+          action,
+          actionReason,
+          contentReferenceKey: data.contentReferenceKey || data.item?.contentReferenceKey || null,
+          previousContentReferenceKey: data.previousContentReferenceKey || null,
+          mobilePublished: Boolean(data.item?.mobilePublished)
+        });
       } catch (err) {
         failed++;
-        updateClientCatalogAsin(asin, { status: 'FAILED', lastPublishError: err.message });
+        updateClientCatalogAsin(asin, { status: 'FAILED', lastPublishError: err.message, lastPublishAction: 'FAILED', lastPublishNote: err.message });
         appendLog(`${asin} failed: ${err.message}`, 'error');
+        state.queueReport.push({
+          asin,
+          sku: listing?.sku || '',
+          action: 'FAILED',
+          actionReason: err.message,
+          contentReferenceKey: listing?.contentReferenceKey || null,
+          previousContentReferenceKey: null,
+          mobilePublished: false
+        });
       }
 
       processed++;
@@ -2545,7 +3233,12 @@ async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, pr
       document.getElementById('queueProgressText').textContent = `${processed} / ${uniqueTargetAsins.length} completed (${percent}%)`;
       document.getElementById('qProcessed').textContent = processed;
       document.getElementById('qSuccess').textContent = successful;
+      const uEl = document.getElementById('qUpdatedExisting');
+      if (uEl) uEl.textContent = updatedExistingCount;
+      const cEl = document.getElementById('qCreatedNew');
+      if (cEl) cEl.textContent = createdNewCount;
       document.getElementById('qFailed').textContent = failed;
+      renderQueueReport();
 
       const remaining = Math.max(0, uniqueTargetAsins.length - processed);
       if (remaining > 0 && !state.clientBatchCancelRequested) {
@@ -2560,7 +3253,7 @@ async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, pr
     state.clientBatchCancelRequested = false;
 
     setQueueRunningUi(false, cancelled ? 'Cancelled' : 'Completed');
-    document.getElementById('queueProgressText').textContent = `${processed} / ${uniqueTargetAsins.length} processed · ${successful} succeeded · ${failed} failed`;
+    document.getElementById('queueProgressText').textContent = `${processed} / ${uniqueTargetAsins.length} processed · ${updatedExistingCount} updated existing · ${createdNewCount} created new · ${failed} failed`;
     document.getElementById('queueEstimatedTime').textContent = cancelled ? 'Cancelled' : 'Completed';
     appendLog(cancelled ? 'Job cancelled.' : 'Job completed.', failed ? 'error' : 'success');
 
@@ -2568,16 +3261,16 @@ async function runClientBulkPublish(targetAsins, { includeClientSlides, tier, pr
     paginateAndRenderClientListings();
     showToast(
       cancelled
-        ? `Publication cancelled (${successful} succeeded, ${failed} failed).`
-        : `Publication finished: ${successful} succeeded${failed ? `, ${failed} failed` : ''}.`,
+        ? `Job cancelled (${updatedExistingCount} updated, ${createdNewCount} created new, ${failed} failed).`
+        : `Done: ${updatedExistingCount} updated existing, ${createdNewCount} created new${failed ? `, ${failed} failed` : ''}.`,
       failed ? 'error' : 'success',
-      5500
+      6000
     );
   }
   return true;
 }
 
-async function startBatch(asins = null, includeClientSlides = false, { skipMissingFolders = false } = {}) {
+async function startBatch(asins = null, includeClientSlides = false, { skipMissingFolders = false, publishMode = null } = {}) {
   if (state.clientBatchRunning) {
     showToast('A publication queue is already running.', 'error');
     return false;
@@ -2607,10 +3300,15 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
     ? uniqueInputAsins
     : Array.from(new Set(catalog.map(l => String(l.asin || '').trim().toUpperCase()).filter(a => ASIN_REGEX.test(a))));
 
-  const activeCreds = getActiveSpapiCredentials();
+  const activeCreds = getEffectiveSpapiPayload();
   const tier = document.getElementById('queueAplusTier')?.value || 'PREMIUM';
   const premiumType = document.getElementById('queuePremiumTypeSelect')?.value || 'PREMIUM_FULL_BACKGROUND_IMAGE';
   const includeHeadline = Boolean(document.getElementById('queueIncludeBannerHeadline')?.checked);
+  const activePublishMode = String(
+    publishMode || state.publishMode || document.getElementById('queuePublishMode')?.value || document.getElementById('slidePublishMode')?.value || 'UPDATE'
+  ).toUpperCase() === 'CREATE_NEW' ? 'CREATE_NEW' : 'UPDATE';
+  state.publishMode = activePublishMode;
+
   const rawBaseDir = document.getElementById('slideManagerBaseDirInput')?.value?.trim()
     || document.getElementById('cfgGraphicsDir')?.value?.trim()
     || localStorage.getItem(STORAGE_KEYS.GRAPHICS_DIR)
@@ -2618,7 +3316,7 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
   const baseDir = rawBaseDir && (rawBaseDir.includes('/') || rawBaseDir.includes('\\')) ? rawBaseDir : undefined;
 
   const hasUploadedSingle = includeClientSlides && targetAsins.length === 1 && state.uploadedSlidesAsin === targetAsins[0] && Object.keys(state.uploadedSlides).length > 0;
-  const hasBrowserAssets = Boolean(state.browserFolder?.asins?.size);
+  const hasBrowserAssets = Boolean(state.browserFolder?.asins?.size || state.browserFolder?.mobileAsins?.size);
 
   if (state.isVercel && !hasUploadedSingle && !hasBrowserAssets) {
     const msg = 'On the hosted Vercel deployment, click "Select A+ Folder" on Catalog (or "Browse folder" in Slide manager) before publishing.';
@@ -2633,6 +3331,7 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
       tier,
       premiumType,
       includeHeadline,
+      publishMode: activePublishMode,
       activeCreds,
       baseDir
     });
@@ -2640,7 +3339,8 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
 
   const payloadObj = {
     asins: uniqueInputAsins?.length ? uniqueInputAsins : undefined,
-    credentials: activeCreds.clientId ? activeCreds : undefined,
+    credentials: activeCreds,
+    publishMode: activePublishMode,
     tier,
     premiumType,
     includeHeadline,
@@ -2648,12 +3348,19 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
     skipMissingFolders
   };
 
+  state.queueReport = [];
+  state.queueReportFilter = 'ALL';
+  renderQueueReport();
+
   setQueueRunningUi(true, 'Starting…');
   document.getElementById('terminalLog').replaceChildren();
   document.getElementById('queueProgressBar').style.width = '0%';
   document.getElementById('queueProgressText').textContent = 'Starting publication job…';
   document.getElementById('queueEstimatedTime').textContent = '—';
-  ['qProcessed', 'qSuccess', 'qFailed'].forEach(id => { document.getElementById(id).textContent = '0'; });
+  ['qProcessed', 'qSuccess', 'qUpdatedExisting', 'qCreatedNew', 'qFailed'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = '0';
+  });
 
   try {
     const res = await fetch('/api/start-bulk-batch', {
@@ -2666,7 +3373,7 @@ async function startBatch(asins = null, includeClientSlides = false, { skipMissi
 
     state.activeBatchJobId = data.jobId;
     state.lastJobLogCount = 0;
-    appendLog(`Job ${data.jobId} started with ${data.totalQueued} unique ASIN${data.totalQueued === 1 ? '' : 's'}.`, 'info');
+    appendLog(`Job ${data.jobId} started with ${data.totalQueued} unique ASIN${data.totalQueued === 1 ? '' : 's'} · Mode: ${getPublishModeLabel(activePublishMode)}.`, 'info');
     if (state.batchPollInterval) clearInterval(state.batchPollInterval);
     state.batchPollInterval = setInterval(pollBatchStatus, 1000);
     await pollBatchStatus();
@@ -2686,7 +3393,7 @@ async function pollBatchStatus() {
     const job = await res.json();
     if (!job || job.status === 'IDLE') return;
     if (job.status === 'RUNNING') {
-      const currentAsin = job.currentItem?.asin ? `Publishing ${job.currentItem.asin}` : 'Running';
+      const currentAsin = job.currentItem?.asin ? `Updating ${job.currentItem.asin}` : 'Running';
       setQueueRunningUi(true, currentAsin);
       if (job.cancelRequested) document.getElementById('stopQueueBtn').disabled = true;
       if (!state.batchPollInterval) state.batchPollInterval = setInterval(pollBatchStatus, 1000);
@@ -2697,7 +3404,16 @@ async function pollBatchStatus() {
     document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} completed (${percent}%)`;
     document.getElementById('qProcessed').textContent = job.processed;
     document.getElementById('qSuccess').textContent = job.successful;
+    const uEl = document.getElementById('qUpdatedExisting');
+    if (uEl) uEl.textContent = job.updatedExisting ?? 0;
+    const cEl = document.getElementById('qCreatedNew');
+    if (cEl) cEl.textContent = job.createdNew ?? 0;
     document.getElementById('qFailed').textContent = job.failed;
+
+    if (Array.isArray(job.results)) {
+      state.queueReport = job.results;
+      renderQueueReport();
+    }
 
     const remaining = Math.max(0, job.total - job.processed);
     const elapsedMs = Math.max(0, Date.now() - Date.parse(job.startTime || Date.now()));
@@ -2720,7 +3436,7 @@ async function pollBatchStatus() {
     if (Array.isArray(job.logs)) {
       const offset = Number(job.logOffset) || 0;
       const start = Math.max(0, (state.lastJobLogCount || 0) - offset);
-      job.logs.slice(start).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : 'info'));
+      job.logs.slice(start).forEach(line => appendLog(line, /\bfailed\b|\berror\b/i.test(line) ? 'error' : (/not on Amazon -> created new/i.test(line) ? 'warning' : 'info')));
       state.lastJobLogCount = offset + job.logs.length;
     }
 
@@ -2729,7 +3445,7 @@ async function pollBatchStatus() {
       state.batchPollInterval = null;
       const finalBadge = job.status === 'COMPLETED' ? 'Completed' : job.status === 'CANCELLED' ? 'Cancelled' : 'Stopped';
       setQueueRunningUi(false, finalBadge);
-      document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} processed · ${job.successful} succeeded · ${job.failed} failed`;
+      document.getElementById('queueProgressText').textContent = `${job.processed} / ${job.total} processed · ${job.updatedExisting ?? 0} updated existing · ${job.createdNew ?? 0} created new · ${job.failed} failed`;
       appendLog(job.status === 'COMPLETED' ? 'Job completed.' : job.status === 'CANCELLED' ? 'Job cancelled.' : 'Job stopped after an unexpected error.', job.failed || job.status === 'FAILED' ? 'error' : 'success');
       await fetchListings();
     }
@@ -2751,6 +3467,185 @@ function appendLog(msg, type = 'info') {
 // ==========================================================================
 // 6. SP-API & OMS Database Settings & Interactive Table Selector
 // ==========================================================================
+async function syncLiveAmazonCatalog({ source = 'catalog', silentToast = false } = {}) {
+  if (state.liveSyncRunning) {
+    if (!silentToast) showToast('Amazon catalog sync is already running.', 'info');
+    return { success: false, error: 'Already running' };
+  }
+
+  state.liveSyncRunning = true;
+  const catalogBtn = document.getElementById('catalogSyncAmazonBtn');
+  const settingsBtn = document.getElementById('syncLiveAmazonBtn');
+  const origCatalogHtml = catalogBtn ? catalogBtn.innerHTML : '';
+  const origSettingsText = settingsBtn ? settingsBtn.textContent : '';
+  const box = document.getElementById('connectionStatusBox');
+
+  if (catalogBtn) {
+    catalogBtn.disabled = true;
+    catalogBtn.textContent = 'Syncing Amazon…';
+  }
+  if (settingsBtn) {
+    settingsBtn.disabled = true;
+    settingsBtn.textContent = 'Syncing…';
+  }
+  if (box && source === 'settings') {
+    box.style.display = 'block';
+    box.className = 'status-callout';
+    box.textContent = 'Syncing live A+ content and ASINs from Amazon SP-API...';
+  }
+
+  saveCredentialsToStorage();
+  const payloadCreds = getEffectiveSpapiPayload();
+
+  try {
+    let pageToken = null;
+    let pageNum = 0;
+    let totalDocs = 0;
+    let totalFailed = 0;
+    let totalUnlinked = 0;
+    const mergedUpdatesMap = new Map();
+    const seenTokens = new Set();
+
+    do {
+      pageNum++;
+      const progressText = `Syncing p${pageNum} (${mergedUpdatesMap.size} ASINs)…`;
+      if (catalogBtn) catalogBtn.textContent = progressText;
+      if (settingsBtn) settingsBtn.textContent = progressText;
+      if (box && source === 'settings') {
+        box.textContent = `Syncing live Amazon A+ status (page ${pageNum}, ${mergedUpdatesMap.size} ASINs matched so far)...`;
+      }
+
+      const res = await fetch('/api/sync-live-amazon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chunked: true,
+          pageToken,
+          credentials: payloadCreds
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || `Sync failed (${res.status})`);
+      }
+
+      totalDocs += Number(data.docsInPage || 0);
+      totalFailed += Number(data.failedDocsCount || 0);
+      totalUnlinked += Number(data.unlinkedDocsCount || 0);
+
+      (Array.isArray(data.updates) ? data.updates : []).forEach(u => {
+        const asinKey = String(u.asin || '').trim().toUpperCase();
+        if (!asinKey) return;
+        const prev = mergedUpdatesMap.get(asinKey);
+        const uTime = u.lastUpdated ? new Date(u.lastUpdated).getTime() : 0;
+        const prevTime = prev?.lastUpdated ? new Date(prev.lastUpdated).getTime() : 0;
+        if (!prev || (u.liveOnAmazon && !prev.liveOnAmazon) || (uTime > prevTime)) {
+          mergedUpdatesMap.set(asinKey, u);
+        }
+      });
+
+      const nextToken = data.nextPageToken || null;
+      if (nextToken && seenTokens.has(nextToken)) break;
+      if (nextToken) seenTokens.add(nextToken);
+      pageToken = nextToken;
+    } while (pageToken && pageNum < 200);
+
+    if (totalDocs === 0 && mergedUpdatesMap.size === 0) {
+      const emptyMsg = 'No A+ documents were returned for the selected marketplace.';
+      if (source === 'settings') showCallout(emptyMsg, 'info');
+      showToast(emptyMsg, 'info');
+      return;
+    }
+
+    const existingList = Array.isArray(state.allListings) ? [...state.allListings] : [];
+    const byAsinRows = new Map();
+    let maxId = 0;
+    existingList.forEach(item => {
+      maxId = Math.max(maxId, Number(item.id) || 0);
+      const key = String(item.asin || '').trim().toUpperCase();
+      if (!key) return;
+      if (!byAsinRows.has(key)) byAsinRows.set(key, []);
+      byAsinRows.get(key).push(item);
+    });
+
+    let liveCount = 0;
+    for (const [asinKey, u] of mergedUpdatesMap.entries()) {
+      if (u.liveOnAmazon) liveCount++;
+      const matchedRows = byAsinRows.get(asinKey);
+      if (matchedRows && matchedRows.length > 0) {
+        matchedRows.forEach(entry => {
+          entry.status = u.status || entry.status;
+          entry.liveOnAmazon = Boolean(u.liveOnAmazon);
+          entry.contentReferenceKey = u.contentReferenceKey || entry.contentReferenceKey;
+          entry.contentDocumentName = u.contentDocumentName || entry.contentDocumentName;
+          entry.templateType = u.templateType || entry.templateType;
+          entry.lastUpdated = u.lastUpdated || entry.lastUpdated;
+          entry.auditTimestamp = u.auditTimestamp || entry.auditTimestamp;
+          if (Array.isArray(u.moderationWarnings)) entry.moderationWarnings = u.moderationWarnings;
+          if (u.liveOnAmazon) entry.moderationErrors = [];
+        });
+      } else {
+        existingList.push({
+          id: ++maxId,
+          asin: asinKey,
+          sku: u.sku || 'AMZ-SYNCED',
+          title: u.title || `Amazon Product (${asinKey})`,
+          status: u.status || 'DRAFT',
+          liveOnAmazon: Boolean(u.liveOnAmazon),
+          contentReferenceKey: u.contentReferenceKey || null,
+          contentDocumentName: u.contentDocumentName || null,
+          templateType: u.templateType || null,
+          lastUpdated: u.lastUpdated || new Date().toISOString(),
+          auditTimestamp: u.auditTimestamp || new Date().toISOString(),
+          slideCount: 7,
+          moderationWarnings: u.moderationWarnings || []
+        });
+      }
+    }
+
+    try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
+    state.hasSyncedAmazonThisSession = true;
+    state.allListings = existingList;
+    state.loadedItems = existingList;
+    state.catalogStatus = 'ready';
+    setCatalogStatus('ready', existingList.length ? 'Amazon status synced' : 'Catalog is empty');
+    try { localStorage.setItem('aplus_cached_listings', JSON.stringify(existingList)); } catch (_) {}
+
+    populateAsinDatalist();
+    if (state.browserFolder?.asins?.size > 0 || state.browserFolder?.mobileAsins?.size > 0) {
+      recomputeBrowserFolderSync();
+      updateFolderSyncUi();
+    }
+    paginateAndRenderClientListings();
+    updateSelectedCounter();
+
+    const nonLiveCount = Math.max(0, mergedUpdatesMap.size - liveCount);
+    const notes = [];
+    if (totalFailed > 0) notes.push(`${totalFailed} doc(s) failed relation lookup`);
+    if (totalUnlinked > 0) notes.push(`${totalUnlinked} unlinked doc(s)`);
+    const noteText = notes.length ? ` (${notes.join(', ')})` : '';
+    const summaryMsg = `Synced ${totalDocs} A+ doc${totalDocs === 1 ? '' : 's'} (${pageNum} page${pageNum === 1 ? '' : 's'}): ${mergedUpdatesMap.size} unique ASINs updated (${liveCount} Approved/Live, ${nonLiveCount} Draft/In-Review)${noteText}.`;
+
+    if (source === 'settings') showCallout(summaryMsg, 'success');
+    if (!silentToast) showToast(summaryMsg, mergedUpdatesMap.size > 0 ? 'success' : 'info', 6000);
+    return { success: true, totalDocs, pageCount: pageNum, matchedCount: mergedUpdatesMap.size };
+  } catch (err) {
+    if (source === 'settings') showCallout(`Sync error: ${err.message}`, 'error');
+    if (!silentToast) showToast(`Amazon status sync failed: ${err.message}`, 'error', 6000);
+    return { success: false, error: err.message };
+  } finally {
+    state.liveSyncRunning = false;
+    if (catalogBtn) {
+      catalogBtn.disabled = false;
+      catalogBtn.innerHTML = origCatalogHtml;
+    }
+    if (settingsBtn) {
+      settingsBtn.disabled = false;
+      settingsBtn.textContent = origSettingsText;
+    }
+  }
+}
+
 async function fetchConfig() {
   try {
     const res = await fetch('/api/config');
@@ -2758,11 +3653,11 @@ async function fetchConfig() {
     const data = await res.json();
 
     const marketplaceEl = document.getElementById('cfgMarketplace');
-    if (marketplaceEl && (!marketplaceEl.value || marketplaceEl.value === 'A21TJRUUN4KGV') && data.marketplaceId) {
+    if (marketplaceEl && data.marketplaceId) {
       marketplaceEl.value = data.marketplaceId;
     }
     const regionEl = document.getElementById('cfgAwsRegion');
-    if (regionEl && !regionEl.value && data.awsRegion) {
+    if (regionEl && data.awsRegion) {
       regionEl.value = data.awsRegion;
     }
     state.isSandbox = Boolean(data.isSandbox);
@@ -3066,6 +3961,7 @@ function initSettings() {
           ? ` (${data.queryInfo.statusFilter})`
           : '';
         showDbCallout(`Loaded ${data.items.length} listings${activeFilter} in ${elapsed}s.`, 'success');
+        try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
         state.allListings = data.items;
         state.loadedItems = data.items;
         state.selectedAsins.clear();
@@ -3157,31 +4053,8 @@ function initSettings() {
     });
   }
 
-  document.getElementById('syncLiveAmazonBtn').addEventListener('click', async () => {
-    const box = document.getElementById('connectionStatusBox');
-    box.style.display = 'block';
-    box.className = 'status-callout';
-    box.textContent = 'Syncing live A+ content and ASINs from Amazon SP-API...';
-
-    saveCredentialsToStorage();
-    const activeCreds = getActiveSpapiCredentials();
-
-    try {
-      const res = await fetch('/api/sync-live-amazon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credentials: (activeCreds && activeCreds.clientId) ? activeCreds : undefined })
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showCallout(data.message, 'success');
-        await fetchListings();
-      } else {
-        showCallout(`Sync failed: ${data.message || `Request failed (${res.status})`}`, 'error');
-      }
-    } catch (err) {
-      showCallout(`Error: ${err.message}`, 'error');
-    }
+  document.getElementById('syncLiveAmazonBtn')?.addEventListener('click', () => {
+    syncLiveAmazonCatalog({ source: 'settings' });
   });
 
   document.getElementById('testConnectionBtn').addEventListener('click', async () => {
@@ -3261,12 +4134,12 @@ function initSettings() {
 
       const summary = indexBrowserFolderFiles(files);
       const activeAsin = document.getElementById('slideManagerAsinInput')?.value?.trim().toUpperCase();
-      if (activeAsin && ASIN_REGEX.test(activeAsin) && state.browserFolder.asins.has(activeAsin)) {
+      if (activeAsin && ASIN_REGEX.test(activeAsin) && (state.browserFolder.asins.has(activeAsin) || state.browserFolder.mobileAsins.has(activeAsin))) {
         await loadAsinSlidesFromBrowserFolder(activeAsin);
       }
 
       showToast(
-        `Scanned '${summary.rootName}': ${summary.readyFolders} ASIN folders with slides (${summary.completeFolders} full sets).`,
+        `Scanned '${summary.rootName}': ${summary.readyFolders} ASIN folders (${summary.completeFolders} desktop 7/7, ${summary.mobileCompleteFolders} mobile 7/7).`,
         summary.readyFolders > 0 ? 'success' : 'info'
       );
       e.target.value = '';
@@ -3312,7 +4185,8 @@ function initSettings() {
           syncFolderPathInputs(data.path);
 
           if (badge) {
-            badge.textContent = `Active (${data.completeFolders || data.readyFolders || 0} ASINs Ready)`;
+            const mobileTag = data.mobileCompleteFolders ? ` · ${data.mobileCompleteFolders} mobile` : '';
+            badge.textContent = `Active (${data.completeFolders || data.readyFolders || 0} ASINs Ready${mobileTag})`;
             badge.className = 'pill-badge pill-approved';
           }
 
@@ -3321,7 +4195,10 @@ function initSettings() {
             callout.className = 'status-callout success';
             callout.textContent = data.message || 'Directory verified.';
           }
-          showToast(`Graphics folder verified: ${data.totalFolders} folders, ${data.readyFolders} ready.`, 'success');
+          showToast(
+            `Graphics folder verified: ${data.totalFolders} folders, ${data.readyFolders} ready${data.mobileCompleteFolders ? ` (${data.mobileCompleteFolders} mobile 7/7)` : ''}.`,
+            'success'
+          );
         } else {
           if (data.isVercel || state.isVercel) {
             state.isVercel = true;
@@ -3465,6 +4342,7 @@ function initModals() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message || 'Could not add folder ASINs');
+      try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
       closeModal('extraFoldersModal');
       await fetchListings();
       if (state.folderSync.source === 'host') {
@@ -3552,6 +4430,7 @@ function initModals() {
 
         const data = await res.json();
         if (res.ok && data.success) {
+          try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
           closeModal('skuAsinUploadModal');
           selectedSkuAsinFile = null;
           skuInfo.style.display = 'none';

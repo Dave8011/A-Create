@@ -135,9 +135,22 @@ class SpApiClient {
   }
 
   updateConfig(config = {}) {
-    if (config.clientId !== undefined && config.clientId !== '') this.clientId = cleanValue(config.clientId);
-    if (config.clientSecret !== undefined && config.clientSecret !== '') this.clientSecret = cleanValue(config.clientSecret);
-    if (config.refreshToken !== undefined && config.refreshToken !== '') this.refreshToken = cleanValue(config.refreshToken);
+    let authChanged = false;
+    if (config.clientId !== undefined && config.clientId !== '') {
+      const next = cleanValue(config.clientId);
+      if (next !== this.clientId) authChanged = true;
+      this.clientId = next;
+    }
+    if (config.clientSecret !== undefined && config.clientSecret !== '') {
+      const next = cleanValue(config.clientSecret);
+      if (next !== this.clientSecret) authChanged = true;
+      this.clientSecret = next;
+    }
+    if (config.refreshToken !== undefined && config.refreshToken !== '') {
+      const next = cleanValue(config.refreshToken);
+      if (next !== this.refreshToken) authChanged = true;
+      this.refreshToken = next;
+    }
     if (config.sellerId !== undefined && config.sellerId !== '') this.sellerId = cleanValue(config.sellerId);
     if (config.marketplaceId !== undefined && config.marketplaceId !== '') {
       this.marketplaceId = cleanValue(config.marketplaceId);
@@ -152,9 +165,15 @@ class SpApiClient {
       }
     }
     if (config.endpoint !== undefined && config.endpoint !== '') this.endpoint = config.endpoint;
-    if (config.isSandbox !== undefined) this.isSandbox = Boolean(config.isSandbox);
-    this.cachedToken = null;
-    this.tokenExpiresAt = 0;
+    if (config.isSandbox !== undefined) {
+      const nextSandbox = Boolean(config.isSandbox);
+      if (nextSandbox !== this.isSandbox) authChanged = true;
+      this.isSandbox = nextSandbox;
+    }
+    if (authChanged) {
+      this.cachedToken = null;
+      this.tokenExpiresAt = 0;
+    }
   }
 
   getConfigSummary() {
@@ -378,11 +397,14 @@ class SpApiClient {
     // Step 4: A+ Content Management API
     try {
       const docs = await clientToTest.searchContentDocuments();
-      const count = docs.contentDocumentMetadataRecordList ? docs.contentDocumentMetadataRecordList.length : 0;
+      const records = Array.isArray(docs?.contentMetadataRecords)
+        ? docs.contentMetadataRecords
+        : (Array.isArray(docs?.contentDocumentMetadataRecordList) ? docs.contentDocumentMetadataRecordList : []);
+      const count = records.length;
       steps.push({
         name: '4. A+ Content Management API',
         status: 'PASS',
-        message: `A+ Content API active and verified! (Found ${count} existing document(s) in seller account)`
+        message: `A+ Content API active and verified! (Found ${count}${docs?.nextPageToken ? '+' : ''} existing document(s) in seller account)`
       });
     } catch (err) {
       steps.push({
@@ -762,31 +784,69 @@ class SpApiClient {
   }
 
   /**
+   * Perform a GET against an A+ paginated endpoint, automatically handling whether SP-API
+   * requires pageToken alone or paired with marketplaceId on subsequent pages.
+   */
+  async fetchPaginatedGet(basePath, initialParams = {}, pageToken = null, label = 'SP-API GET') {
+    const token = await this.getAccessToken();
+    const headers = {
+      'x-amz-access-token': token,
+      'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
+      'Accept': 'application/json'
+    };
+
+    const buildUrl = (withMarketplaceOnPageToken) => {
+      const params = new URLSearchParams();
+      if (!pageToken) {
+        for (const [k, v] of Object.entries(initialParams)) {
+          if (v !== undefined && v !== null && v !== '') params.set(k, v);
+        }
+      } else {
+        if (withMarketplaceOnPageToken && initialParams.marketplaceId) {
+          params.set('marketplaceId', initialParams.marketplaceId);
+        }
+        params.set('pageToken', pageToken);
+      }
+      return `${this.endpoint}${basePath}?${params.toString()}`;
+    };
+
+    const primaryWithMkt = Boolean(this._paginatedRequiresMarketplace);
+    try {
+      const response = await this.retryRequest(
+        () => axios.get(buildUrl(primaryWithMkt), { headers, timeout: 20000 }),
+        { label }
+      );
+      return response.data;
+    } catch (err) {
+      if (pageToken && err.response?.status === 400) {
+        const alternateWithMkt = !primaryWithMkt;
+        const response = await this.retryRequest(
+          () => axios.get(buildUrl(alternateWithMkt), { headers, timeout: 20000 }),
+          { label }
+        );
+        this._paginatedRequiresMarketplace = alternateWithMkt;
+        return response.data;
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Search all A+ Content Documents in Seller account
    * Operation: searchContentDocuments
    */
   async searchContentDocuments(pageToken = null) {
     if (this.isSandbox) {
-      return { contentDocumentMetadataRecordList: [] };
+      return { contentMetadataRecords: [] };
     }
 
-    const token = await this.getAccessToken();
-    let url = `${this.endpoint}/aplus/2020-11-01/contentDocuments?marketplaceId=${this.marketplaceId}`;
-    if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
-
     try {
-      const response = await this.retryRequest(
-        () => axios.get(url, {
-          headers: {
-            'x-amz-access-token': token,
-            'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
-            'Accept': 'application/json'
-          },
-          timeout: 20000
-        }),
-        { label: 'searchContentDocuments' }
+      return await this.fetchPaginatedGet(
+        '/aplus/2020-11-01/contentDocuments',
+        { marketplaceId: this.marketplaceId },
+        pageToken,
+        'searchContentDocuments'
       );
-      return response.data;
     } catch (err) {
       let msg = err.message;
       const status = err.response?.status;
@@ -803,18 +863,22 @@ class SpApiClient {
   /**
    * Fetch all paginated A+ Content Documents across pages (up to maxPages safety guard).
    */
-  async searchAllContentDocuments(maxPages = 25) {
+  async searchAllContentDocuments(maxPages = 200) {
     if (this.isSandbox) {
       return [];
     }
     const allDocs = [];
+    const seenTokens = new Set();
     let nextToken = null;
     for (let page = 0; page < maxPages; page++) {
       const res = await this.searchContentDocuments(nextToken);
-      const list = Array.isArray(res?.contentDocumentMetadataRecordList) ? res.contentDocumentMetadataRecordList : [];
+      const list = Array.isArray(res?.contentMetadataRecords)
+        ? res.contentMetadataRecords
+        : (Array.isArray(res?.contentDocumentMetadataRecordList) ? res.contentDocumentMetadataRecordList : []);
       allDocs.push(...list);
       nextToken = res?.nextPageToken || null;
-      if (!nextToken) break;
+      if (!nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
     }
     return allDocs;
   }
@@ -823,24 +887,41 @@ class SpApiClient {
    * List ASINs associated with content document
    * Operation: listContentDocumentAsinRelations
    */
-  async listContentDocumentAsinRelations(contentReferenceKey) {
+  async listContentDocumentAsinRelations(contentReferenceKey, pageToken = null, includeMetadata = true) {
     if (this.isSandbox) {
       return { asinMetadataSet: [] };
     }
 
-    const token = await this.getAccessToken();
-    const response = await this.retryRequest(
-      () => axios.get(
-        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}/asins?marketplaceId=${this.marketplaceId}`,
-        {
-          headers: { 'x-amz-access-token': token },
-          timeout: 20000
-        }
-      ),
-      { label: 'listContentDocumentAsinRelations' }
-    );
+    const params = { marketplaceId: this.marketplaceId };
+    if (includeMetadata) params.includedDataSet = 'METADATA';
 
-    return response.data;
+    return await this.fetchPaginatedGet(
+      `/aplus/2020-11-01/contentDocuments/${encodeURIComponent(contentReferenceKey)}/asins`,
+      params,
+      pageToken,
+      'listContentDocumentAsinRelations'
+    );
+  }
+
+  /**
+   * Fetch all paginated ASIN relations (with metadata badges) for a content document.
+   */
+  async listAllContentDocumentAsinRelations(contentReferenceKey, { includeMetadata = true, maxPages = 50 } = {}) {
+    if (this.isSandbox) {
+      return [];
+    }
+    const allRelations = [];
+    const seenTokens = new Set();
+    let nextToken = null;
+    for (let page = 0; page < maxPages; page++) {
+      const res = await this.listContentDocumentAsinRelations(contentReferenceKey, nextToken, includeMetadata);
+      const list = Array.isArray(res?.asinMetadataSet) ? res.asinMetadataSet : [];
+      allRelations.push(...list);
+      nextToken = res?.nextPageToken || null;
+      if (!nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
+    }
+    return allRelations;
   }
 
   /**
@@ -931,22 +1012,29 @@ class SpApiClient {
     }
 
     const token = await this.getAccessToken();
-    const response = await this.retryRequest(
-      () => axios.post(
-        `${this.endpoint}/aplus/2020-11-01/contentDocuments/${contentReferenceKey}?marketplaceId=${this.marketplaceId}`,
-        contentDocumentPayload,
-        {
-          headers: {
-            'x-amz-access-token': token,
-            'Content-Type': 'application/json'
-          },
-          timeout: 20000
-        }
-      ),
-      { label: 'updateContentDocument' }
-    );
+    try {
+      const response = await this.retryRequest(
+        () => axios.post(
+          `${this.endpoint}/aplus/2020-11-01/contentDocuments/${encodeURIComponent(contentReferenceKey)}?marketplaceId=${this.marketplaceId}`,
+          contentDocumentPayload,
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Content-Type': 'application/json'
+            },
+            timeout: 20000
+          }
+        ),
+        { label: 'updateContentDocument' }
+      );
 
-    return response.data;
+      return response.data;
+    } catch (err) {
+      const msg = err.response?.data?.errors?.[0]?.message || err.response?.data?.message || err.message;
+      const wrapped = new Error(`Amazon updateContentDocument failed: ${msg}`);
+      wrapped.statusCode = err.response?.status || null;
+      throw wrapped;
+    }
   }
 
   /**
@@ -1046,34 +1134,38 @@ class SpApiClient {
 
     let contentModuleList = [];
 
+    const makeImageComponent = (uploadDestinationId, width, height, altText) => ({
+      imageCropSpecification: {
+        size: {
+          width: { value: width, units: 'pixels' },
+          height: { value: height, units: 'pixels' }
+        },
+        offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
+      },
+      uploadDestinationId,
+      altText
+    });
+
     if (tier === 'PREMIUM') {
       contentModuleList = cappedSlides.map((slide, index) => {
         const shouldIncludeHeadline = Boolean(options.includeHeadline);
         const productLabel = String(name || asin || '').trim();
         const headlineText = String(slide.title || productLabel).trim().slice(0, 80);
         const subheadlineText = String(slide.subheadline || '').trim().slice(0, 40);
-        const altText = String(slide.altText || productLabel).trim();
+        const altText = String(slide.altText || productLabel || 'Product slide').trim().slice(0, 100);
+        const desktopWidth = Number(slide.width) || 1464;
+        const desktopHeight = Number(slide.height) || 600;
+        const hasDedicatedMobile = Boolean(slide.mobileUploadDestinationId);
+        const mobileDestId = slide.mobileUploadDestinationId || slide.uploadDestinationId;
+        const mobileWidth = hasDedicatedMobile ? (Number(slide.mobileWidth) || 600) : Math.min(600, desktopWidth);
+        const mobileHeight = hasDedicatedMobile ? (Number(slide.mobileHeight) || 450) : Math.min(450, desktopHeight);
 
         if (premiumType === 'PREMIUM_FULL_BACKGROUND_IMAGE') {
           const modPayload = {
             contentModuleType: 'PREMIUM_FULL_BACKGROUND_IMAGE',
             premiumFullBackgroundImage: {
-              desktopImage: {
-                imageCropSpecification: {
-                  size: { width: { value: 1464, units: 'pixels' }, height: { value: 600, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                uploadDestinationId: slide.uploadDestinationId,
-                altText
-              },
-              mobileImage: {
-                imageCropSpecification: {
-                  size: { width: { value: 600, units: 'pixels' }, height: { value: 450, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                uploadDestinationId: slide.uploadDestinationId,
-                altText
-              }
+              desktopImage: makeImageComponent(slide.uploadDestinationId, desktopWidth, desktopHeight, altText),
+              mobileImage: makeImageComponent(mobileDestId, mobileWidth, mobileHeight, altText)
             }
           };
 
@@ -1091,22 +1183,8 @@ class SpApiClient {
             premiumFullBackgroundText: {
               positionType: (index % 2 === 0 ? 'LEFT' : 'RIGHT'),
               colorType: 'DARK',
-              desktopImage: {
-                imageCropSpecification: {
-                  size: { width: { value: 1464, units: 'pixels' }, height: { value: 600, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                uploadDestinationId: slide.uploadDestinationId,
-                altText
-              },
-              mobileImage: {
-                imageCropSpecification: {
-                  size: { width: { value: 600, units: 'pixels' }, height: { value: 450, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                uploadDestinationId: slide.uploadDestinationId,
-                altText
-              },
+              desktopImage: makeImageComponent(slide.uploadDestinationId, desktopWidth, desktopHeight, altText),
+              mobileImage: makeImageComponent(mobileDestId, mobileWidth, mobileHeight, altText),
               subheadline: {
                 decoratorSet: [],
                 value: subheadlineText
@@ -1139,14 +1217,7 @@ class SpApiClient {
                 }]
               },
               positionType: (index % 2 === 0 ? 'LEFT' : 'RIGHT'),
-              image: {
-                imageCropSpecification: {
-                  size: { width: { value: 1440, units: 'pixels' }, height: { value: 1080, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                uploadDestinationId: slide.uploadDestinationId,
-                altText
-              },
+              image: makeImageComponent(slide.uploadDestinationId, Number(slide.width) || 1440, Number(slide.height) || 1080, altText),
               headline: {
                 decoratorSet: [],
                 value: headlineText
@@ -1158,6 +1229,7 @@ class SpApiClient {
     } else {
       // Standard A+ Content (EBC Standard 970x600 px banner stack)
       contentModuleList = cappedSlides.map(slide => {
+        const altText = String(slide.altText || name || asin || 'Product slide').trim().slice(0, 100);
         return {
           contentModuleType: 'STANDARD_HEADER_IMAGE_TEXT',
           standardHeaderImageText: {
@@ -1166,14 +1238,7 @@ class SpApiClient {
               decoratorSet: []
             },
             block: {
-              image: {
-                uploadDestinationId: slide.uploadDestinationId,
-                imageCropSpecification: {
-                  size: { width: { value: 970, units: 'pixels' }, height: { value: 600, units: 'pixels' } },
-                  offset: { x: { value: 0, units: 'pixels' }, y: { value: 0, units: 'pixels' } }
-                },
-                altText: String(slide.altText || name || asin || '').trim()
-              }
+              image: makeImageComponent(slide.uploadDestinationId, Number(slide.width) || 970, Number(slide.height) || 600, altText)
             }
           }
         };
