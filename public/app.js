@@ -69,8 +69,42 @@ const STORAGE_KEYS = {
   SPAPI: 'aplus_spapi_credentials',
   DB: 'aplus_db_credentials',
   GRAPHICS_DIR: 'aplus_graphics_dir',
-  CATALOG_CLEARED: 'aplus_catalog_cleared'
+  CATALOG_CLEARED: 'aplus_catalog_cleared',
+  CATALOG_SOURCE: 'aplus_catalog_source',
+  CATALOG_CACHE_VERSION: 'aplus_catalog_cache_version'
 };
+const CATALOG_CACHE_VERSION = '2';
+
+function getCatalogSource() {
+  try { return localStorage.getItem(STORAGE_KEYS.CATALOG_SOURCE) || 'default'; } catch (_) { return 'default'; }
+}
+
+function setCatalogSource(source) {
+  try {
+    if (source) localStorage.setItem(STORAGE_KEYS.CATALOG_SOURCE, source);
+    localStorage.setItem(STORAGE_KEYS.CATALOG_CACHE_VERSION, CATALOG_CACHE_VERSION);
+  } catch (_) {}
+}
+
+function saveCatalogCache(items, source = null) {
+  try {
+    localStorage.setItem('aplus_cached_listings', JSON.stringify(Array.isArray(items) ? items : []));
+    localStorage.setItem(STORAGE_KEYS.CATALOG_CACHE_VERSION, CATALOG_CACHE_VERSION);
+    if (source) localStorage.setItem(STORAGE_KEYS.CATALOG_SOURCE, source);
+  } catch (_) {}
+}
+
+function dedupeListingsByAsin(items = []) {
+  const seen = new Set();
+  const deduped = [];
+  for (const item of items) {
+    const asin = String(item?.asin || '').trim().toUpperCase();
+    if (!asin || seen.has(asin)) continue;
+    seen.add(asin);
+    deduped.push({ ...item, id: deduped.length + 1, asin });
+  }
+  return deduped;
+}
 
 // Floating Toast Notification
 function showToast(message, type = 'info', duration = 3200) {
@@ -326,12 +360,18 @@ document.addEventListener('DOMContentLoaded', () => {
   restoreCredentialsFromStorage();
 
   try {
+    if (localStorage.getItem(STORAGE_KEYS.CATALOG_CACHE_VERSION) !== CATALOG_CACHE_VERSION) {
+      localStorage.removeItem('aplus_cached_listings');
+      localStorage.removeItem(STORAGE_KEYS.CATALOG_SOURCE);
+      localStorage.setItem(STORAGE_KEYS.CATALOG_CACHE_VERSION, CATALOG_CACHE_VERSION);
+    }
     const cached = localStorage.getItem('aplus_cached_listings');
     if (cached) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        state.allListings = parsed;
-        state.loadedItems = parsed;
+        const cleanCached = dedupeListingsByAsin(parsed);
+        state.allListings = cleanCached;
+        state.loadedItems = cleanCached;
         state.catalogStatus = 'stale';
         setCatalogStatus('stale', 'Saved catalog · checking server');
         populateAsinDatalist();
@@ -971,17 +1011,50 @@ function applyStatusFilter(filterValue) {
 // 3. Fetch Listings & Render Catalog Grid
 // ==========================================================================
 function mergeCachedVercelStatuses(serverItems) {
+  const cleanServer = dedupeListingsByAsin(serverItems);
   let cachedList = [];
   try {
     const raw = localStorage.getItem('aplus_cached_listings');
     if (raw) cachedList = JSON.parse(raw);
   } catch (_) {
-    return serverItems;
+    return cleanServer;
   }
-  if (!Array.isArray(cachedList) || cachedList.length === 0) return serverItems;
+  if (!Array.isArray(cachedList) || cachedList.length === 0) return cleanServer;
+
+  const cleanCached = dedupeListingsByAsin(cachedList);
+  const source = getCatalogSource();
+
+  // When the user explicitly synced from OMS DB, Amazon SP-API, or CSV import,
+  // treat that catalog as authoritative instead of re-injecting bundled default listings.json rows.
+  if (['db', 'amazon', 'import'].includes(source)) {
+    const serverByAsin = new Map(cleanServer.map(item => [item.asin, item]));
+    return cleanCached.map(cached => {
+      const srv = serverByAsin.get(cached.asin);
+      if (!srv) return cached;
+      const srvRich = Boolean(srv.liveOnAmazon) || (srv.status && srv.status !== 'DRAFT') || Boolean(srv.contentReferenceKey);
+      const cachedUntouched = (!cached.status || cached.status === 'DRAFT') && !cached.liveOnAmazon && !cached.contentReferenceKey;
+      if (srvRich && cachedUntouched) {
+        return {
+          ...cached,
+          status: srv.status || cached.status,
+          liveOnAmazon: Boolean(srv.liveOnAmazon),
+          contentReferenceKey: srv.contentReferenceKey || cached.contentReferenceKey,
+          contentDocumentName: srv.contentDocumentName || cached.contentDocumentName,
+          templateType: srv.templateType || cached.templateType,
+          lastUpdated: srv.lastUpdated || cached.lastUpdated,
+          auditTimestamp: srv.auditTimestamp || cached.auditTimestamp,
+          moderationErrors: srv.liveOnAmazon ? [] : (srv.moderationErrors || cached.moderationErrors),
+          moderationWarnings: srv.moderationWarnings || cached.moderationWarnings,
+          mobilePublished: srv.mobilePublished ?? cached.mobilePublished,
+          mobileSlideCount: srv.mobileSlideCount ?? cached.mobileSlideCount
+        };
+      }
+      return cached;
+    });
+  }
 
   const cachedByAsin = new Map();
-  for (const c of cachedList) {
+  for (const c of cleanCached) {
     const key = String(c?.asin || '').trim().toUpperCase();
     if (!key) continue;
     const isRich = Boolean(c.liveOnAmazon) || (c.status && c.status !== 'DRAFT') || Boolean(c.contentReferenceKey) || Boolean(c.auditTimestamp);
@@ -992,10 +1065,8 @@ function mergeCachedVercelStatuses(serverItems) {
     }
   }
 
-  const serverAsins = new Set();
-  const merged = serverItems.map(item => {
+  return cleanServer.map(item => {
     const key = String(item?.asin || '').trim().toUpperCase();
-    if (key) serverAsins.add(key);
     const cached = cachedByAsin.get(key);
     if (!cached) return item;
 
@@ -1017,17 +1088,6 @@ function mergeCachedVercelStatuses(serverItems) {
       mobileSlideCount: cached.mobileSlideCount ?? item.mobileSlideCount
     };
   });
-
-  // Preserve locally synced/imported records on Vercel that aren't in cold read-only repo data
-  for (const c of cachedList) {
-    const key = String(c?.asin || '').trim().toUpperCase();
-    if (key && !serverAsins.has(key)) {
-      serverAsins.add(key);
-      merged.push(c);
-    }
-  }
-
-  return merged;
 }
 
 async function fetchListings() {
@@ -1042,17 +1102,17 @@ async function fetchListings() {
 
     if (data.isVercel) state.isVercel = true;
 
-    let items = data.items;
+    let items = dedupeListingsByAsin(data.items);
     if (state.isVercel) {
       let cleared = false;
       try { cleared = localStorage.getItem(STORAGE_KEYS.CATALOG_CLEARED) === '1'; } catch (_) {}
-      items = cleared ? [] : mergeCachedVercelStatuses(data.items);
+      items = (cleared || getCatalogSource() === 'cleared') ? [] : mergeCachedVercelStatuses(data.items);
     }
 
     state.allListings = items;
     state.catalogStatus = 'ready';
     state.selectedAsins.clear();
-    try { localStorage.setItem('aplus_cached_listings', JSON.stringify(state.allListings)); } catch (_) {}
+    saveCatalogCache(state.allListings);
     setCatalogStatus('ready', state.allListings.length ? 'Catalog loaded' : 'Catalog is empty');
     populateAsinDatalist();
 
@@ -1237,8 +1297,86 @@ function updateKpis(metrics) {
   const navCount = document.getElementById('navCatalogCount');
   if (navCount) navCount.textContent = metrics.total;
 
+  const dlCount = document.getElementById('downloadAllCount');
+  if (dlCount) dlCount.textContent = metrics.total;
+  const dlBtn = document.getElementById('downloadAllListingsBtn');
+  if (dlBtn) dlBtn.disabled = metrics.total === 0;
+  const dlSettingsBtn = document.getElementById('downloadAllSettingsBtn');
+  if (dlSettingsBtn) dlSettingsBtn.disabled = metrics.total === 0;
+
   const livePct = metrics.total > 0 ? (((metrics.liveOnAmazon ?? 0) / metrics.total) * 100).toFixed(1) : 0;
   document.getElementById('kpiLivePercent').textContent = `${livePct}% verified live`;
+}
+
+function exportAllListingsCsv() {
+  const listings = Array.isArray(state.allListings) ? state.allListings : [];
+  if (listings.length === 0) {
+    showToast('No catalog listings available to download.', 'info');
+    return;
+  }
+
+  const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const headers = [
+    'asin',
+    'sku',
+    'title',
+    'category',
+    'status',
+    'live_on_amazon',
+    'listing_status',
+    'template_type',
+    'content_reference_key',
+    'folder_status',
+    'desktop_slides',
+    'mobile_slides',
+    'last_updated',
+    'audit_timestamp',
+    'warnings_or_errors'
+  ];
+  const rows = [headers.join(',')];
+
+  for (const item of listings) {
+    const asin = String(item.asin || '').trim().toUpperCase();
+    const folderInfo = getFolderInfoForAsin(asin);
+    const folderStatus = folderInfo ? folderInfo.status : 'NOT_CHECKED';
+    const desktopSlides = folderInfo ? (folderInfo.slideCount ?? 0) : (Number(item.slideCount) || 0);
+    const mobileSlides = folderInfo ? (folderInfo.mobileSlideCount ?? 0) : (Number(item.mobileSlideCount) || 0);
+
+    const issues = [];
+    if (item.lastPublishError) issues.push(item.lastPublishError);
+    if (Array.isArray(item.moderationErrors) && item.moderationErrors.length) issues.push(...item.moderationErrors);
+    if (Array.isArray(item.moderationWarnings) && item.moderationWarnings.length) issues.push(...item.moderationWarnings);
+
+    rows.push([
+      csvEscape(asin),
+      csvEscape(item.sku || ''),
+      csvEscape(item.title || ''),
+      csvEscape(item.category || ''),
+      csvEscape(item.status || 'DRAFT'),
+      item.liveOnAmazon ? 'YES' : 'NO',
+      csvEscape(item.listingStatus || ''),
+      csvEscape(item.templateType || ''),
+      csvEscape(item.contentReferenceKey || ''),
+      csvEscape(folderStatus),
+      desktopSlides,
+      mobileSlides,
+      csvEscape(item.lastUpdated || ''),
+      csvEscape(item.auditTimestamp || ''),
+      csvEscape(issues.join(' | '))
+    ].join(','));
+  }
+
+  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().split('T')[0];
+  a.href = url;
+  a.download = `all_aplus_listings_${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Downloaded ${listings.length} listing${listings.length === 1 ? '' : 's'} to CSV.`, 'success');
 }
 
 function renderTable(items) {
@@ -1895,6 +2033,9 @@ function initTableEvents() {
     openModal('skuAsinUploadModal');
   });
 
+  document.getElementById('downloadAllListingsBtn')?.addEventListener('click', exportAllListingsCsv);
+  document.getElementById('downloadAllSettingsBtn')?.addEventListener('click', exportAllListingsCsv);
+
   document.getElementById('downloadCsvBtn')?.addEventListener('click', () => {
     window.location.href = '/api/download-sku-asin-template';
   });
@@ -1923,8 +2064,8 @@ function initTableEvents() {
         state.catalogStatus = 'ready';
         try {
           localStorage.setItem(STORAGE_KEYS.CATALOG_CLEARED, '1');
-          localStorage.setItem('aplus_cached_listings', '[]');
         } catch (_) {}
+        saveCatalogCache([], 'cleared');
         setCatalogStatus('ready', 'Catalog is empty');
         populateAsinDatalist();
         if (state.browserFolder?.asins?.size > 0 || state.browserFolder?.mobileAsins?.size > 0) recomputeBrowserFolderSync();
@@ -3467,7 +3608,7 @@ function appendLog(msg, type = 'info') {
 // ==========================================================================
 // 6. SP-API & OMS Database Settings & Interactive Table Selector
 // ==========================================================================
-async function syncLiveAmazonCatalog({ source = 'catalog', silentToast = false } = {}) {
+async function syncLiveAmazonCatalog({ source = 'catalog', replaceCatalog = null, silentToast = false } = {}) {
   if (state.liveSyncRunning) {
     if (!silentToast) showToast('Amazon catalog sync is already running.', 'info');
     return { success: false, error: 'Already running' };
@@ -3480,47 +3621,170 @@ async function syncLiveAmazonCatalog({ source = 'catalog', silentToast = false }
   const origSettingsText = settingsBtn ? settingsBtn.textContent : '';
   const box = document.getElementById('connectionStatusBox');
 
-  if (catalogBtn) {
-    catalogBtn.disabled = true;
-    catalogBtn.textContent = 'Syncing Amazon…';
-  }
-  if (settingsBtn) {
-    settingsBtn.disabled = true;
-    settingsBtn.textContent = 'Syncing…';
-  }
-  if (box && source === 'settings') {
-    box.style.display = 'block';
-    box.className = 'status-callout';
-    box.textContent = 'Syncing live A+ content and ASINs from Amazon SP-API...';
-  }
+  const currentSource = getCatalogSource();
+  const shouldReplaceCatalog = replaceCatalog !== null
+    ? Boolean(replaceCatalog)
+    : (source === 'settings' || (source === 'catalog' && !['db', 'import'].includes(currentSource)) || !(state.allListings && state.allListings.length));
+  const statusOnly = !shouldReplaceCatalog;
+
+  const setProgress = (btnText, statusText = null) => {
+    if (catalogBtn) catalogBtn.textContent = btnText;
+    if (settingsBtn) settingsBtn.textContent = btnText;
+    if (box && source === 'settings' && statusText) {
+      box.style.display = 'block';
+      box.className = 'status-callout';
+      box.textContent = statusText;
+    }
+  };
+
+  if (catalogBtn) catalogBtn.disabled = true;
+  if (settingsBtn) settingsBtn.disabled = true;
+  setProgress('Syncing Amazon…', 'Syncing live listings and A+ content from Amazon SP-API...');
 
   saveCredentialsToStorage();
   const payloadCreds = getEffectiveSpapiPayload();
 
   try {
+    const accountListingsMap = new Map();
+    let hasAccountInventory = false;
+    let inventorySourceLabel = '';
+
+    const upsertAccountItem = (raw) => {
+      const asin = String(raw?.asin || '').trim().toUpperCase();
+      if (!ASIN_REGEX.test(asin)) return;
+      const isActive = typeof raw.isActiveListing === 'boolean'
+        ? raw.isActiveListing
+        : /^active$/i.test(String(raw.listingStatus || ''));
+      const prev = accountListingsMap.get(asin);
+      if (!prev || (isActive && !prev.isActiveListing) || (!prev.sku && raw.sku)) {
+        accountListingsMap.set(asin, {
+          asin,
+          sku: raw.sku || prev?.sku || '',
+          title: raw.title || prev?.title || '',
+          listingStatus: raw.listingStatus || prev?.listingStatus || '',
+          isActiveListing: isActive || Boolean(prev?.isActiveListing),
+          images: (Array.isArray(raw.images) && raw.images.length) ? raw.images : (prev?.images || [])
+        });
+      }
+    };
+
+    if (shouldReplaceCatalog) {
+      // Step 1: Try SP-API Listings Items API (uses Product Listing role when Seller ID is configured)
+      let listingsToken = null;
+      let listingsChunk = 0;
+      const seenListingTokens = new Set();
+
+      do {
+        listingsChunk++;
+        const lRes = await fetch('/api/sync-live-amazon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phase: 'listings',
+            pageToken: listingsToken,
+            maxSubPages: 5,
+            credentials: payloadCreds
+          })
+        });
+        const lData = await lRes.json();
+        if (!lRes.ok || !lData.success) {
+          throw new Error(lData.message || lData.error || `Listings sync failed (${lRes.status})`);
+        }
+        if (lData.unsupported) {
+          break;
+        }
+        (Array.isArray(lData.items) ? lData.items : []).forEach(upsertAccountItem);
+        const totalHint = lData.numberOfResults ? `/${lData.numberOfResults}` : '';
+        setProgress(
+          `Fetching listings (${accountListingsMap.size}${totalHint})…`,
+          `Fetching seller account listings from Amazon SP-API (${accountListingsMap.size}${totalHint} ASINs)...`
+        );
+
+        const nextTok = lData.nextPageToken || null;
+        if (!nextTok || seenListingTokens.has(nextTok)) {
+          listingsToken = null;
+        } else {
+          seenListingTokens.add(nextTok);
+          listingsToken = nextTok;
+        }
+      } while (listingsToken && listingsChunk < 80);
+
+      if (accountListingsMap.size > 0) {
+        hasAccountInventory = true;
+        inventorySourceLabel = 'Seller Listings API';
+      } else {
+        // Step 2: Try Merchant Listings Report (GET_MERCHANT_LISTINGS_ALL_DATA) when Seller ID is absent or Listings API unavailable
+        try {
+          const rStartRes = await fetch('/api/sync-live-amazon', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              phase: 'report_start',
+              credentials: payloadCreds
+            })
+          });
+          const rStart = await rStartRes.json();
+          if (rStartRes.ok && rStart.success && !rStart.unsupported && rStart.reportId) {
+            for (let poll = 1; poll <= 12; poll++) {
+              setProgress(
+                `Reading account report (${poll}/12)…`,
+                `Waiting for Amazon Seller Central listings report (${poll}/12)...`
+              );
+              await new Promise(resolve => setTimeout(resolve, 2000));
+              const rPollRes = await fetch('/api/sync-live-amazon', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  phase: 'report_poll',
+                  reportId: rStart.reportId,
+                  credentials: payloadCreds
+                })
+              });
+              const rPoll = await rPollRes.json();
+              if (!rPollRes.ok || !rPoll.success || rPoll.unsupported) break;
+              if (rPoll.processingStatus === 'DONE') {
+                (Array.isArray(rPoll.items) ? rPoll.items : []).forEach(upsertAccountItem);
+                if (accountListingsMap.size > 0) {
+                  hasAccountInventory = true;
+                  inventorySourceLabel = 'Merchant Listings Report';
+                }
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Step 3: Fetch A+ Content Documents & ASIN Relations
     let pageToken = null;
     let pageNum = 0;
     let totalDocs = 0;
     let totalFailed = 0;
     let totalUnlinked = 0;
+    let totalSkippedNotFound = 0;
+    let totalSkippedIneligible = 0;
     const mergedUpdatesMap = new Map();
     const seenTokens = new Set();
 
     do {
       pageNum++;
-      const progressText = `Syncing p${pageNum} (${mergedUpdatesMap.size} ASINs)…`;
-      if (catalogBtn) catalogBtn.textContent = progressText;
-      if (settingsBtn) settingsBtn.textContent = progressText;
-      if (box && source === 'settings') {
-        box.textContent = `Syncing live Amazon A+ status (page ${pageNum}, ${mergedUpdatesMap.size} ASINs matched so far)...`;
-      }
+      const progressText = `Syncing A+ p${pageNum} (${mergedUpdatesMap.size} ASINs)…`;
+      setProgress(
+        progressText,
+        `Syncing live Amazon A+ status (page ${pageNum}, ${mergedUpdatesMap.size} ASINs matched so far)...`
+      );
 
       const res = await fetch('/api/sync-live-amazon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          phase: 'aplus',
           chunked: true,
           pageToken,
+          statusOnly,
+          replaceCatalog: shouldReplaceCatalog,
+          skipServerMerge: shouldReplaceCatalog,
           credentials: payloadCreds
         })
       });
@@ -3532,16 +3796,29 @@ async function syncLiveAmazonCatalog({ source = 'catalog', silentToast = false }
       totalDocs += Number(data.docsInPage || 0);
       totalFailed += Number(data.failedDocsCount || 0);
       totalUnlinked += Number(data.unlinkedDocsCount || 0);
+      totalSkippedNotFound += Number(data.skippedNotFoundCount || 0);
+      totalSkippedIneligible += Number(data.skippedIneligibleCount || 0);
 
       (Array.isArray(data.updates) ? data.updates : []).forEach(u => {
         const asinKey = String(u.asin || '').trim().toUpperCase();
         if (!asinKey) return;
         const prev = mergedUpdatesMap.get(asinKey);
+        if (!prev) {
+          mergedUpdatesMap.set(asinKey, u);
+          return;
+        }
+        const prevValid = prev.isCatalogValid !== false ? 1 : 0;
+        const nextValid = u.isCatalogValid !== false ? 1 : 0;
         const uTime = u.lastUpdated ? new Date(u.lastUpdated).getTime() : 0;
         const prevTime = prev?.lastUpdated ? new Date(prev.lastUpdated).getTime() : 0;
-        if (!prev || (u.liveOnAmazon && !prev.liveOnAmazon) || (uTime > prevTime)) {
-          mergedUpdatesMap.set(asinKey, u);
-        }
+        const shouldReplace =
+          (nextValid > prevValid) ||
+          (nextValid === prevValid && u.liveOnAmazon && !prev.liveOnAmazon) ||
+          (nextValid === prevValid && Boolean(u.liveOnAmazon) === Boolean(prev.liveOnAmazon) && uTime > prevTime);
+        const chosen = shouldReplace ? { ...u } : { ...prev };
+        chosen.liveOnAmazon = Boolean(prev.liveOnAmazon || u.liveOnAmazon);
+        chosen.isCatalogValid = Boolean(prev.isCatalogValid !== false || u.isCatalogValid !== false);
+        mergedUpdatesMap.set(asinKey, chosen);
       });
 
       const nextToken = data.nextPageToken || null;
@@ -3550,85 +3827,163 @@ async function syncLiveAmazonCatalog({ source = 'catalog', silentToast = false }
       pageToken = nextToken;
     } while (pageToken && pageNum < 200);
 
-    if (totalDocs === 0 && mergedUpdatesMap.size === 0) {
-      const emptyMsg = 'No A+ documents were returned for the selected marketplace.';
+    if (!hasAccountInventory && totalDocs === 0 && mergedUpdatesMap.size === 0) {
+      const emptyMsg = 'No A+ documents or listings were returned for the selected marketplace.';
       if (source === 'settings') showCallout(emptyMsg, 'info');
       showToast(emptyMsg, 'info');
-      return;
+      return { success: true, totalDocs: 0, pageCount: pageNum, matchedCount: 0 };
     }
 
-    const existingList = Array.isArray(state.allListings) ? [...state.allListings] : [];
-    const byAsinRows = new Map();
-    let maxId = 0;
-    existingList.forEach(item => {
-      maxId = Math.max(maxId, Number(item.id) || 0);
-      const key = String(item.asin || '').trim().toUpperCase();
-      if (!key) return;
-      if (!byAsinRows.has(key)) byAsinRows.set(key, []);
-      byAsinRows.get(key).push(item);
+    const prevList = Array.isArray(state.allListings) ? state.allListings : [];
+    const prevByAsin = new Map();
+    prevList.forEach(item => {
+      const k = String(item?.asin || '').trim().toUpperCase();
+      if (k && !prevByAsin.has(k)) prevByAsin.set(k, item);
     });
 
+    let nextList = [];
     let liveCount = 0;
-    for (const [asinKey, u] of mergedUpdatesMap.entries()) {
-      if (u.liveOnAmazon) liveCount++;
-      const matchedRows = byAsinRows.get(asinKey);
-      if (matchedRows && matchedRows.length > 0) {
-        matchedRows.forEach(entry => {
-          entry.status = u.status || entry.status;
-          entry.liveOnAmazon = Boolean(u.liveOnAmazon);
-          entry.contentReferenceKey = u.contentReferenceKey || entry.contentReferenceKey;
-          entry.contentDocumentName = u.contentDocumentName || entry.contentDocumentName;
-          entry.templateType = u.templateType || entry.templateType;
-          entry.lastUpdated = u.lastUpdated || entry.lastUpdated;
-          entry.auditTimestamp = u.auditTimestamp || entry.auditTimestamp;
-          if (Array.isArray(u.moderationWarnings)) entry.moderationWarnings = u.moderationWarnings;
-          if (u.liveOnAmazon) entry.moderationErrors = [];
-        });
-      } else {
-        existingList.push({
-          id: ++maxId,
-          asin: asinKey,
-          sku: u.sku || 'AMZ-SYNCED',
-          title: u.title || `Amazon Product (${asinKey})`,
-          status: u.status || 'DRAFT',
+    let updatedExistingRows = 0;
+    let excludedNonAccountAplus = 0;
+
+    if (statusOnly) {
+      // Keep user's DB/CSV catalog intact and update A+ statuses for matching ASINs only
+      nextList = prevList.map(entry => {
+        const key = String(entry?.asin || '').trim().toUpperCase();
+        const u = mergedUpdatesMap.get(key);
+        if (!u) return entry;
+        updatedExistingRows++;
+        if (u.liveOnAmazon) liveCount++;
+        return {
+          ...entry,
+          status: (u.status && u.status !== 'UNKNOWN') ? u.status : entry.status,
           liveOnAmazon: Boolean(u.liveOnAmazon),
+          publicationMode: 'LIVE',
+          contentReferenceKey: u.contentReferenceKey || entry.contentReferenceKey,
+          contentDocumentName: u.contentDocumentName || entry.contentDocumentName,
+          templateType: u.templateType || entry.templateType,
+          lastUpdated: u.lastUpdated || entry.lastUpdated,
+          auditTimestamp: u.auditTimestamp || entry.auditTimestamp,
+          moderationWarnings: Array.isArray(u.moderationWarnings) ? u.moderationWarnings : entry.moderationWarnings,
+          moderationErrors: u.liveOnAmazon ? [] : entry.moderationErrors
+        };
+      });
+    } else if (hasAccountInventory) {
+      // Authoritative reconciliation against actual Seller Central account listings
+      let nextId = 0;
+      for (const [asinKey, acc] of accountListingsMap.entries()) {
+        const u = mergedUpdatesMap.get(asinKey);
+        const prev = prevByAsin.get(asinKey);
+        const isLive = Boolean(u?.liveOnAmazon);
+        if (isLive) liveCount++;
+        nextId++;
+        nextList.push({
+          id: nextId,
+          asin: asinKey,
+          sku: acc.sku || u?.sku || prev?.sku || '',
+          title: acc.title || u?.title || prev?.title || `Amazon Product (${asinKey})`,
+          category: prev?.category || 'Amazon Account',
+          templateType: u?.templateType || prev?.templateType || 'PREMIUM_A_PLUS',
+          slideCount: prev?.slideCount || 7,
+          status: (u?.status && u.status !== 'UNKNOWN') ? u.status : 'DRAFT',
+          liveOnAmazon: isLive,
+          publicationMode: u ? 'LIVE' : undefined,
+          listingStatus: acc.listingStatus || undefined,
+          moderationErrors: isLive ? [] : (prev?.moderationErrors || []),
+          moderationWarnings: Array.isArray(u?.moderationWarnings) ? u.moderationWarnings : [],
+          images: (Array.isArray(prev?.images) && prev.images.length) ? prev.images : (acc.images || []),
+          contentReferenceKey: u?.contentReferenceKey || null,
+          contentDocumentName: u?.contentDocumentName || null,
+          lastUpdated: u?.lastUpdated || new Date().toISOString().split('T')[0],
+          auditTimestamp: u?.auditTimestamp || new Date().toISOString()
+        });
+      }
+      for (const [asinKey, u] of mergedUpdatesMap.entries()) {
+        if (u.isCatalogValid !== false && u.isLinkedRelation !== false && !accountListingsMap.has(asinKey)) {
+          excludedNonAccountAplus++;
+        }
+      }
+    } else {
+      // Replace stale default catalog with valid, linked, deduplicated A+ catalog ASINs
+      let nextId = 0;
+      for (const [asinKey, u] of mergedUpdatesMap.entries()) {
+        if (u.isCatalogValid === false || u.isLinkedRelation === false) continue;
+        const prev = prevByAsin.get(asinKey);
+        if (u.liveOnAmazon) liveCount++;
+        nextId++;
+        nextList.push({
+          id: nextId,
+          asin: asinKey,
+          sku: u.sku || prev?.sku || 'AMZ-SYNCED',
+          title: u.title || (prev?.title && !prev.title.startsWith('Folder ASIN ') ? prev.title : '') || u.contentDocumentName || `Amazon Product (${asinKey})`,
+          category: prev?.category || 'Amazon Sync',
+          templateType: u.templateType || prev?.templateType || 'PREMIUM_A_PLUS',
+          slideCount: prev?.slideCount || 7,
+          status: (u.status && u.status !== 'UNKNOWN') ? u.status : 'DRAFT',
+          liveOnAmazon: Boolean(u.liveOnAmazon),
+          publicationMode: 'LIVE',
+          moderationErrors: u.liveOnAmazon ? [] : (prev?.moderationErrors || []),
+          moderationWarnings: Array.isArray(u.moderationWarnings) ? u.moderationWarnings : [],
+          images: Array.isArray(prev?.images) ? prev.images : [],
           contentReferenceKey: u.contentReferenceKey || null,
           contentDocumentName: u.contentDocumentName || null,
-          templateType: u.templateType || null,
-          lastUpdated: u.lastUpdated || new Date().toISOString(),
-          auditTimestamp: u.auditTimestamp || new Date().toISOString(),
-          slideCount: 7,
-          moderationWarnings: u.moderationWarnings || []
+          lastUpdated: u.lastUpdated || new Date().toISOString().split('T')[0],
+          auditTimestamp: u.auditTimestamp || new Date().toISOString()
         });
+      }
+    }
+
+    if (shouldReplaceCatalog) {
+      const commitBody = JSON.stringify({ phase: 'commit', items: nextList, credentials: payloadCreds });
+      if (!state.isVercel || commitBody.length <= 3.5 * 1024 * 1024) {
+        try {
+          await fetch('/api/sync-live-amazon', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: commitBody
+          });
+        } catch (_) {}
       }
     }
 
     try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
     state.hasSyncedAmazonThisSession = true;
-    state.allListings = existingList;
-    state.loadedItems = existingList;
+    state.allListings = nextList;
+    state.loadedItems = nextList;
     state.catalogStatus = 'ready';
-    setCatalogStatus('ready', existingList.length ? 'Amazon status synced' : 'Catalog is empty');
-    try { localStorage.setItem('aplus_cached_listings', JSON.stringify(existingList)); } catch (_) {}
+    setCatalogStatus('ready', nextList.length ? 'Amazon status synced' : 'Catalog is empty');
+    saveCatalogCache(nextList, shouldReplaceCatalog ? 'amazon' : currentSource);
 
     populateAsinDatalist();
     if (state.browserFolder?.asins?.size > 0 || state.browserFolder?.mobileAsins?.size > 0) {
       recomputeBrowserFolderSync();
       updateFolderSyncUi();
     }
+    state.currentPage = 1;
     paginateAndRenderClientListings();
     updateSelectedCounter();
 
-    const nonLiveCount = Math.max(0, mergedUpdatesMap.size - liveCount);
     const notes = [];
+    const excludedInvalid = totalSkippedNotFound + totalSkippedIneligible;
+    if (excludedInvalid > 0) notes.push(`${excludedInvalid} deleted/ineligible ASIN(s) excluded`);
+    if (excludedNonAccountAplus > 0) notes.push(`${excludedNonAccountAplus} non-inventory A+ ASIN(s) excluded`);
     if (totalFailed > 0) notes.push(`${totalFailed} doc(s) failed relation lookup`);
     if (totalUnlinked > 0) notes.push(`${totalUnlinked} unlinked doc(s)`);
     const noteText = notes.length ? ` (${notes.join(', ')})` : '';
-    const summaryMsg = `Synced ${totalDocs} A+ doc${totalDocs === 1 ? '' : 's'} (${pageNum} page${pageNum === 1 ? '' : 's'}): ${mergedUpdatesMap.size} unique ASINs updated (${liveCount} Approved/Live, ${nonLiveCount} Draft/In-Review)${noteText}.`;
+
+    let summaryMsg;
+    if (statusOnly) {
+      summaryMsg = `Updated A+ status for ${updatedExistingRows} of ${nextList.length} catalog listings (${liveCount} verified live across ${totalDocs} A+ docs)${noteText}.`;
+    } else if (hasAccountInventory) {
+      summaryMsg = `Synced ${nextList.length} listings from ${inventorySourceLabel} (${liveCount} live A+ across ${totalDocs} A+ docs)${noteText}.`;
+    } else {
+      const nonLiveCount = Math.max(0, nextList.length - liveCount);
+      summaryMsg = `Synced ${nextList.length} valid ASINs across ${totalDocs} A+ docs (${liveCount} Approved/Live, ${nonLiveCount} Draft/In-Review)${noteText}.`;
+    }
 
     if (source === 'settings') showCallout(summaryMsg, 'success');
-    if (!silentToast) showToast(summaryMsg, mergedUpdatesMap.size > 0 ? 'success' : 'info', 6000);
-    return { success: true, totalDocs, pageCount: pageNum, matchedCount: mergedUpdatesMap.size };
+    if (!silentToast) showToast(summaryMsg, nextList.length > 0 ? 'success' : 'info', 6500);
+    return { success: true, totalDocs, pageCount: pageNum, matchedCount: nextList.length };
   } catch (err) {
     if (source === 'settings') showCallout(`Sync error: ${err.message}`, 'error');
     if (!silentToast) showToast(`Amazon status sync failed: ${err.message}`, 'error', 6000);
@@ -3957,17 +4312,18 @@ function initSettings() {
       const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
 
       if (res.ok && data.success && Array.isArray(data.items)) {
+        const cleanItems = dedupeListingsByAsin(data.items);
         const activeFilter = data.queryInfo?.statusFilter && data.queryInfo.statusFilter !== 'None'
           ? ` (${data.queryInfo.statusFilter})`
           : '';
-        showDbCallout(`Loaded ${data.items.length} listings${activeFilter} in ${elapsed}s.`, 'success');
+        showDbCallout(`Loaded ${cleanItems.length} listings${activeFilter} in ${elapsed}s.`, 'success');
         try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
-        state.allListings = data.items;
-        state.loadedItems = data.items;
+        state.allListings = cleanItems;
+        state.loadedItems = cleanItems;
         state.selectedAsins.clear();
         state.catalogStatus = 'ready';
-        setCatalogStatus('ready', data.items.length ? 'Catalog loaded' : 'Catalog is empty');
-        try { localStorage.setItem('aplus_cached_listings', JSON.stringify(data.items)); } catch (_) {}
+        setCatalogStatus('ready', cleanItems.length ? 'Catalog loaded' : 'Catalog is empty');
+        saveCatalogCache(cleanItems, 'db');
         populateAsinDatalist();
         if (state.browserFolder?.asins?.size > 0) {
           recomputeBrowserFolderSync();
@@ -4343,6 +4699,11 @@ function initModals() {
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message || 'Could not add folder ASINs');
       try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
+      if (Array.isArray(data.items) && data.items.length) {
+        const merged = dedupeListingsByAsin([...(state.allListings || []), ...data.items]);
+        state.allListings = merged;
+        saveCatalogCache(merged, 'import');
+      }
       closeModal('extraFoldersModal');
       await fetchListings();
       if (state.folderSync.source === 'host') {
@@ -4431,6 +4792,19 @@ function initModals() {
         const data = await res.json();
         if (res.ok && data.success) {
           try { localStorage.removeItem(STORAGE_KEYS.CATALOG_CLEARED); } catch (_) {}
+          const importedList = Array.isArray(data.importedItems) ? data.importedItems : (Array.isArray(data.items) ? data.items : []);
+          if (importedList.length) {
+            const byAsin = new Map((state.allListings || []).map(item => [String(item.asin || '').trim().toUpperCase(), item]));
+            for (const row of importedList) {
+              const asin = String(row.asin || '').trim().toUpperCase();
+              if (!asin) continue;
+              const prev = byAsin.get(asin);
+              byAsin.set(asin, prev ? { ...prev, sku: row.sku || prev.sku } : row);
+            }
+            const merged = dedupeListingsByAsin(Array.from(byAsin.values()));
+            state.allListings = merged;
+            saveCatalogCache(merged, 'import');
+          }
           closeModal('skuAsinUploadModal');
           selectedSkuAsinFile = null;
           skuInfo.style.display = 'none';

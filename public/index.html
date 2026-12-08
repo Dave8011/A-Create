@@ -289,6 +289,13 @@
               <button id="catalogSyncAmazonBtn" class="btn btn-royal-outline btn-sm" type="button" title="Pull A+ document statuses and live records from Amazon SP-API">
                 Sync Amazon Status
               </button>
+              <button id="downloadAllListingsBtn" class="btn btn-secondary btn-sm" type="button" title="Download all catalog listings as a CSV file">
+                <svg class="btn-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+                  <path d="M10 3.5V12.5M10 12.5L6.5 9M10 12.5L13.5 9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M4 13.5V15.5C4 16.05 4.45 16.5 5 16.5H15C15.55 16.5 16 16.05 16 15.5V13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                </svg>
+                <span>Download All (<span id="downloadAllCount">0</span>)</span>
+              </button>
               <button id="batchSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled title="Update existing A+ (or create new if missing) for selected listings">
                 Update selected (<span id="selectedCount">0</span>)
               </button>
@@ -1064,6 +1071,9 @@
           <div class="form-actions">
             <button type="button" id="openSkuAsinUploadBtn" class="btn btn-primary btn-sm" title="Upload CSV or TXT file with SKU and ASIN">
               Import SKU and ASIN file
+            </button>
+            <button type="button" id="downloadAllSettingsBtn" class="btn btn-secondary btn-sm" title="Download every listing currently in your catalog as CSV">
+              Download all listings CSV
             </button>
             <button type="button" id="downloadCsvBtn" class="btn btn-outline btn-sm" title="Download an empty SKU and ASIN template">
               Download empty CSV template

@@ -335,7 +335,10 @@ class OmsDatabase {
         || amzCols.find(c => c.toLowerCase().includes('image'));
 
       // 6. Filters
-      let whereClauses = [];
+      let whereClauses = [
+        `a.\`${asinCol}\` IS NOT NULL`,
+        `TRIM(a.\`${asinCol}\`) != ''`
+      ];
       let params = [];
 
       // Check marketplace filter
@@ -424,7 +427,12 @@ class OmsDatabase {
       }
 
       // 7. Format into clean listing objects
-      const formattedListings = rows.map((row, index) => {
+      const formattedListings = [];
+      for (const row of rows) {
+        const cleanAsin = String(row.asin || '').trim().toUpperCase();
+        if (!cleanAsin) continue;
+        const cleanSku = String(row.sku || '').trim();
+
         // Extract images from image columns (supports pipe | separation)
         const rawImages = (row.prod_images || '') + '|' + (row.amz_images || '');
         const images = [];
@@ -437,11 +445,11 @@ class OmsDatabase {
           }
         }
 
-        return {
-          id: index + 1,
-          asin: row.asin || `ASIN-${index + 1}`,
-          sku: row.sku || `SKU-${index + 1}`,
-          title: row.title || `Product ${row.sku || index + 1}`,
+        formattedListings.push({
+          id: formattedListings.length + 1,
+          asin: cleanAsin,
+          sku: cleanSku || cleanAsin,
+          title: row.title || `Product ${cleanSku || cleanAsin}`,
           category: categoryVal || 'Catalog',
           templateType: '7_SLIDE_STACK',
           slideCount: 7,
@@ -453,8 +461,8 @@ class OmsDatabase {
           contentReferenceKey: null,
           lastUpdated: new Date().toISOString().split('T')[0],
           auditTimestamp: null
-        };
-      });
+        });
+      }
 
       return {
         success: true,

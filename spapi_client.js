@@ -961,6 +961,196 @@ class SpApiClient {
   }
 
   /**
+   * Search seller account listings via SP-API Listings Items API (v2021-08-01).
+   * Uses the Product Listing role and requires sellerId.
+   */
+  async searchListingsItems(pageToken = null, pageSize = 20) {
+    if (this.isSandbox) {
+      return { items: [], numberOfResults: 0, pagination: {} };
+    }
+    if (!this.sellerId) {
+      const err = new Error('Seller ID (EU_SELLER_ID) is not configured.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const token = await this.getAccessToken();
+    const params = new URLSearchParams();
+    params.set('marketplaceIds', this.marketplaceId);
+    params.set('includedData', 'summaries');
+    params.set('pageSize', String(Math.min(20, Math.max(1, Number(pageSize) || 20))));
+    if (pageToken) params.set('pageToken', pageToken);
+
+    try {
+      const response = await this.retryRequest(
+        () => axios.get(
+          `${this.endpoint}/listings/2021-08-01/items/${encodeURIComponent(this.sellerId)}?${params.toString()}`,
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'User-Agent': 'AmazonAplusManager/2.0 (Language=Node.js; Platform=Linux)',
+              'Accept': 'application/json'
+            },
+            timeout: 20000
+          }
+        ),
+        { label: 'searchListingsItems' }
+      );
+      return response.data || { items: [], pagination: {} };
+    } catch (err) {
+      const msg = err.response?.data?.errors?.[0]?.message || err.response?.data?.message || err.message;
+      const wrapped = new Error(`Amazon searchListingsItems failed: ${msg}`);
+      wrapped.statusCode = err.response?.status || null;
+      throw wrapped;
+    }
+  }
+
+  /**
+   * Request a Seller Central Merchant Listings report (Reports API v2021-06-30).
+   */
+  async createListingsReport(reportType = 'GET_MERCHANT_LISTINGS_ALL_DATA') {
+    if (this.isSandbox) {
+      return { reportId: null };
+    }
+    const token = await this.getAccessToken();
+    try {
+      const response = await this.retryRequest(
+        () => axios.post(
+          `${this.endpoint}/reports/2021-06-30/reports`,
+          {
+            reportType,
+            marketplaceIds: [this.marketplaceId]
+          },
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
+            timeout: 20000
+          }
+        ),
+        { label: 'createListingsReport' }
+      );
+      return response.data;
+    } catch (err) {
+      const msg = err.response?.data?.errors?.[0]?.message || err.response?.data?.message || err.message;
+      const wrapped = new Error(`Amazon createListingsReport failed: ${msg}`);
+      wrapped.statusCode = err.response?.status || null;
+      throw wrapped;
+    }
+  }
+
+  /**
+   * Poll report processing status (Reports API v2021-06-30).
+   */
+  async getReportStatus(reportId) {
+    const token = await this.getAccessToken();
+    try {
+      const response = await this.retryRequest(
+        () => axios.get(
+          `${this.endpoint}/reports/2021-06-30/reports/${encodeURIComponent(reportId)}`,
+          {
+            headers: {
+              'x-amz-access-token': token,
+              'Accept': 'application/json'
+            },
+            timeout: 20000
+          }
+        ),
+        { label: 'getReportStatus' }
+      );
+      return response.data;
+    } catch (err) {
+      const msg = err.response?.data?.errors?.[0]?.message || err.response?.data?.message || err.message;
+      const wrapped = new Error(`Amazon getReportStatus failed: ${msg}`);
+      wrapped.statusCode = err.response?.status || null;
+      throw wrapped;
+    }
+  }
+
+  /**
+   * Download and parse a completed Seller Central Merchant Listings report TSV.
+   */
+  async downloadReportListings(reportDocumentId) {
+    const zlib = require('zlib');
+    const token = await this.getAccessToken();
+    const docRes = await this.retryRequest(
+      () => axios.get(
+        `${this.endpoint}/reports/2021-06-30/documents/${encodeURIComponent(reportDocumentId)}`,
+        {
+          headers: {
+            'x-amz-access-token': token,
+            'Accept': 'application/json'
+          },
+          timeout: 20000
+        }
+      ),
+      { label: 'getReportDocument' }
+    );
+
+    const docMeta = docRes.data || {};
+    if (!docMeta.url) {
+      throw new Error('Report document URL was missing.');
+    }
+
+    const fileRes = await axios.get(docMeta.url, {
+      responseType: 'arraybuffer',
+      timeout: 30000
+    });
+
+    let rawBuf = Buffer.from(fileRes.data);
+    if (String(docMeta.compressionAlgorithm || '').toUpperCase() === 'GZIP') {
+      rawBuf = zlib.gunzipSync(rawBuf);
+    }
+
+    let text = rawBuf.toString('utf8');
+    if (text.includes('\uFFFD')) {
+      text = rawBuf.toString('latin1');
+    }
+
+    const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
+    if (lines.length < 2) return [];
+
+    const headers = lines[0].split('\t').map(h => h.trim().toLowerCase());
+    const idxOf = (...names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+
+    const asinIdx = idxOf('asin1', 'asin');
+    const productIdIdx = idxOf('product-id');
+    const productIdTypeIdx = idxOf('product-id-type');
+    const skuIdx = idxOf('seller-sku', 'sku');
+    const titleIdx = idxOf('item-name', 'title');
+    const statusIdx = idxOf('status');
+    const imageIdx = idxOf('image-url');
+
+    const parsed = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split('\t');
+      let asin = asinIdx >= 0 ? String(cols[asinIdx] || '').trim().toUpperCase() : '';
+      if (!asin && productIdIdx >= 0 && (productIdTypeIdx < 0 || String(cols[productIdTypeIdx] || '').trim() === '1')) {
+        asin = String(cols[productIdIdx] || '').trim().toUpperCase();
+      }
+      if (!/^(?:B[0-9A-Z]{9}|[0-9]{9}[0-9X])$/i.test(asin)) continue;
+
+      const sku = skuIdx >= 0 ? String(cols[skuIdx] || '').trim() : '';
+      const title = titleIdx >= 0 ? String(cols[titleIdx] || '').trim() : '';
+      const listingStatus = statusIdx >= 0 ? String(cols[statusIdx] || '').trim() : '';
+      const imageUrl = imageIdx >= 0 ? String(cols[imageIdx] || '').trim() : '';
+
+      if (/^incomplete$/i.test(listingStatus)) continue;
+
+      parsed.push({
+        asin,
+        sku,
+        title,
+        listingStatus,
+        images: imageUrl.startsWith('http') ? [imageUrl] : []
+      });
+    }
+    return parsed;
+  }
+
+  /**
    * Submit A+ Content Document for Amazon review, moderation, and publishing
    * Operation: postContentDocumentApprovalSubmission
    */
